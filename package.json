@@ -1,0 +1,46 @@
+{
+  "name": "svg-theme-audit",
+  "version": "0.1.0",
+  "description": "Find disappearing SVGs and low-contrast CSS theme tokens. Preview both themes offline and safely migrate simple icons.",
+  "license": "MIT",
+  "author": "Fcp888",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "svg-theme-audit": "dist/bin.js"
+  },
+  "files": [
+    "dist",
+    "demo"
+  ],
+  "keywords": [
+    "svg",
+    "dark-mode",
+    "accessibility",
+    "wcag",
+    "css-variables",
+    "contrast",
+    "cli"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run --pool=threads",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "saxes": "^6.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3",
+    "vitest": "^4.1.0"
+  }
+}

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+coverage/
+.scratch/
+.svg-theme-audit-backups/
+*.tsbuildinfo
+*.tgz
+demo-report.html
+audit.html
+.DS_Store
+*.log

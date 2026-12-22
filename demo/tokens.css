@@ -1,0 +1,19 @@
+:root {
+  --bg: #ffffff;
+  --text: #152039;
+  --text-muted: #526176;
+  --accent: #006d68;
+  --icon: var(--accent);
+  --card-bg: #eef3fc;
+  --card-text: var(--text);
+  --border: #8190a8;
+}
+
+[data-theme="dark"] {
+  --bg: #0f172a;
+  --text: #edf3ff;
+  --text-muted: #546077;
+  --accent: #5eead4;
+  --card-bg: #1e293b;
+  --border: #64748b;
+}
