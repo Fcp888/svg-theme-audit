@@ -16,4 +16,6 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm test
       - run: npm run build
-      - run: node dist/cli.js scan demo --json > /dev/null
+      - run: |
+          node dist/bin.js scan demo --json --apca --markdown "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/audit.json"
+          node -e "const audit = require(process.argv[1]); if (!audit.summary.svgs) process.exit(1)" "$RUNNER_TEMP/audit.json"

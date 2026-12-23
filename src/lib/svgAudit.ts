@@ -1,9 +1,9 @@
 import { SaxesParser } from 'saxes';
-import { contrastRatio, parseColor, thresholds, type Color } from './color.js';
+import { measureContrast, parseColor, thresholds, type Color, type Contrast } from './color.js';
 import { modes, resolver, type Issue, type Mode, type Themes, type analyzeThemes } from './cssTokens.js';
 
 export type Classification = 'monochrome-dark'|'monochrome-light'|'multi-color'|'theme-aware'|'unknown';
-export interface Sample { paint:string; color:Color; ratio:number }
+export interface Sample extends Contrast { paint:string; color:Color }
 export interface SvgResult {
   path:string;
   inline:boolean;
@@ -150,7 +150,7 @@ export function inspectSvg(source:string, path='icon.svg', inline=false) {
   return {classification,paints:[...paints],markup,skipReason:reason,replacement};
 }
 
-export function svgAuditor(themes:Themes, analysis:ReturnType<typeof analyzeThemes>) {
+export function svgAuditor(themes:Themes, analysis:ReturnType<typeof analyzeThemes>, apca=false) {
   function context(mode:Mode) {
     const {colors,background}=analysis[mode];
     const current=colors['--text'] ?? colors['--foreground'] ?? colors['--fg'] ?? parseColor(mode==='light'?'black':'white')!;
@@ -163,14 +163,18 @@ export function svgAuditor(themes:Themes, analysis:ReturnType<typeof analyzeThem
     if(classification==='unknown') issues.push({target:path,severity:'warning',code:'unknown-svg'});
     for(const mode of modes) {
       const {background,current,resolve}=contexts[mode];
+      let worst:Contrast|undefined;
       for(const paint of paints) {
         const raw=resolve(paint);
         const color=raw && (/^currentColor$/i.test(raw)?current:parseColor(raw));
-        if(color) result[mode].push({paint,color,ratio:contrastRatio(color,background)});
+        if(color) {
+          const measurement=measureContrast(color,background,apca);
+          result[mode].push({paint,color,...measurement});
+          if(!worst || measurement.ratio<worst.ratio) worst=measurement;
+        }
         else issues.push({target:path+' '+paint,mode,severity:'warning',code:'unresolved-paint'});
       }
-      const min=Math.min(...result[mode].map(s=>s.ratio));
-      if(min<thresholds.ui) issues.push({target:path,mode,ratio:min,code:'svg-contrast',
+      if(worst && worst.ratio<thresholds.ui) issues.push({target:path,mode,...worst,code:'svg-contrast',
         severity:classification==='multi-color'||classification==='unknown'||/prefers-color-scheme/i.test(markup)?'warning':'error'});
     }
     return result;

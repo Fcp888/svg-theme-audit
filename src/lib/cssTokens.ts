@@ -1,15 +1,14 @@
-import { composite, contrastRatio, parseColor, thresholds, type Color } from './color.js';
+import { composite, measureContrast, parseColor, thresholds, type Color, type Contrast } from './color.js';
 
 export const modes = ['light','dark'] as const;
 export type Mode = typeof modes[number];
 export type Tokens = Record<string,string>;
 export interface Themes { base: Tokens; light: Tokens; dark: Tokens }
-export interface Issue {
+export interface Issue extends Partial<Contrast> {
   severity: 'warning' | 'error';
   code: string;
   target: string;
   mode?: Mode;
-  ratio?: number;
 }
 
 type Scope = keyof Themes;
@@ -125,10 +124,10 @@ export interface Pair {
   foreground:string;
   background:string;
   minimum:number;
-  light?: {fg:Color;bg:Color;ratio:number};
-  dark?: {fg:Color;bg:Color;ratio:number};
+  light?: Contrast & {fg:Color;bg:Color};
+  dark?: Contrast & {fg:Color;bg:Color};
 }
-export interface Options { lightBg?:string; darkBg?:string }
+export interface Options { lightBg?:string; darkBg?:string; apca?:boolean }
 export const defaults={light:'#ffffff', dark:'#0f172a'};
 
 export function analyzeThemes(themes:Themes, options:Options={}) {
@@ -176,10 +175,10 @@ export function analyzeThemes(themes:Themes, options:Options={}) {
         const fg=colors[foreground], surface=colors[background];
         if(!fg || (!surface && background!=='(canvas)')) continue;
         const bg=background===primary || !surface ? canvas : composite(surface,canvas);
-        const ratio=contrastRatio(fg,bg);
-        pair[mode]={fg,bg,ratio};
-        if(ratio<minimum) issues.push({severity:'error',code:ratio===1?'collision':'low-contrast',
-          target:`${foreground} / ${background}`,mode,ratio});
+        const measurement=measureContrast(fg,bg,options.apca);
+        pair[mode]={fg,bg,...measurement};
+        if(measurement.ratio<minimum) issues.push({severity:'error',code:measurement.ratio===1?'collision':'low-contrast',
+          target:`${foreground} / ${background}`,mode,...measurement});
       }
       pairs.push(pair);
     }

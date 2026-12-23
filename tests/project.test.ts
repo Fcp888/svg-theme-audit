@@ -1,8 +1,8 @@
 import { it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join,resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import { scan,fix,reportHtml,parseColor,contrastRatio } from '../src/index.js';
+import { scan,fix,rollback,reportHtml,reportMarkdown,parseColor,contrastRatio } from '../src/index.js';
 import {run} from '../src/cli.js';
 
 let root:string;
@@ -11,7 +11,7 @@ const write=(name:string,body:string)=>writeFileSync(path(name),body);
 const read=(name:string)=>readFileSync(path(name),'utf8');
 const svg='<svg fill="none"><path stroke="#111"/></svg>';
 beforeEach(()=>{root=mkdtempSync(resolve('audit-test-'))});
-afterEach(()=>{vi.restoreAllMocks();rmSync(root,{recursive:true,force:true})});
+afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();rmSync(root,{recursive:true,force:true})});
 
 it('discovers standalone files, hosted SVGs and style tokens across files',()=>{
   for(const dir of ['dist','node_modules','build','.git','coverage']) {
@@ -113,5 +113,142 @@ it('requires --apply and rejects conflicting flags',()=>{
   expect(run(['fix',root])).toBe(0);
   expect(read('a.svg')).toBe(svg);
   expect(run(['fix',root,'--apply'])).toBe(0);
+  expect(read('a.svg')).toContain('currentColor');
+});
+
+it('exports one row per finding and counts a pair failing in both themes once',()=>{
+  write('a.svg',svg);
+  write('theme.css',':root{--text:#eee;--bg:white}.dark{--text:#111;--bg:#111}');
+  const audit=scan(root);
+  const md=reportMarkdown(audit);
+  expect(md).toContain('3 errors · 0 warnings');
+  expect(md).toContain('2 files · 1 SVG · 1 token pair · 1 fixable SVG');
+  expect(md).toContain('1 failing token pair · 1 low-contrast SVG in dark mode');
+  expect(md).toContain('| error | collision | dark | --text / --bg | 1.00:1 |');
+  expect(md).toContain('| error | svg-contrast | dark | a.svg | 1.00:1 |');
+  expect(md).not.toContain('APCA');
+  expect(md.match(/^\| error/gm)).toHaveLength(3);
+});
+
+it('keeps untrusted SVG and paint labels in a single inert Markdown cell',()=>{
+  write('a.svg',svg);
+  const audit=scan(root);
+  audit.issues[0].target='x|y\\|\r\n# `**<img src=x> & ![z](https://example.com) @all';
+  const md=reportMarkdown(audit);
+  const rows=md.split('\n').filter(line=>line.startsWith('|'));
+  expect(rows).toHaveLength(3);
+  expect(rows[2].split('|')).toHaveLength(7);
+  expect(rows[2]).toContain('x&#124;y&#92;&#124;');
+  expect(rows[2]).toContain('&lt;img src=x&gt; &amp;');
+  expect(md).not.toMatch(/<img|\[z\]|@all|\*\*<|https:|\r|`/);
+});
+
+it('adds APCA for measured pairs and paints without changing JSON defaults or CI results',()=>{
+  const log=vi.spyOn(console,'log').mockImplementation(()=>{});
+  write('icon.svg','<svg><path fill="oklch(1 0 0)" stroke="#555"/></svg>');
+  write('theme.css',':root{--bg:white;--text:#777}.dark{--bg:black;--text:white}');
+  const normal=scan(root);
+  expect(JSON.stringify(normal)).not.toContain('apcaLc');
+  expect(reportHtml(normal)).not.toContain('APCA');
+  mkdirSync(path('dist'));
+  const args=['scan',root,'--ci','--json','--markdown',path('audit.md'),'--report',path('dist/audit.html')];
+  expect(run(args)).toBe(1);
+  log.mockClear();
+  expect(run([...args,'--apca'])).toBe(1);
+  expect(log).toHaveBeenCalledTimes(1);
+  const result=JSON.parse(log.mock.calls[0][0]);
+  expect(result.summary).toEqual(normal.summary);
+  expect(result.pairs[0].dark.apcaLc).toBeCloseTo(-107.88,2);
+  expect(result.pairs[0].light.ratio).toBeLessThan(4.5);
+  expect(result.issues.find((i:{code:string})=>i.code==='low-contrast').apcaLc).toBeGreaterThan(60);
+  const worst=result.svgs[0].dark[1];
+  expect(result.issues.at(-1)).toMatchObject({mode:'dark',severity:'warning',apcaLc:worst.apcaLc,ratio:worst.ratio});
+  expect(read('audit.md')).toContain('APCA Lc (hint)');
+  expect(read('audit.md')).toContain('| '+worst.apcaLc.toFixed(1)+' |');
+  expect(read('dist/audit.html')).toContain('APCA Lc -107.9');
+});
+
+it('appends summaries before CI exits and protects unrelated Markdown files',()=>{
+  vi.spyOn(console,'log').mockImplementation(()=>{});
+  vi.stubEnv('GITHUB_STEP_SUMMARY',path('summary'));
+  write('summary','Previous step');
+  const args=['scan',root,'--markdown',path('summary'),'--ci'];
+  expect(run(args)).toBe(0);
+  expect(read('summary')).toContain('Previous step\n\n## SVG theme audit');
+  expect(read('summary')).toContain('No findings.');
+  write('a.svg',svg);
+  expect(run(args)).toBe(1);
+  expect(read('summary').match(/## SVG theme audit/g)).toHaveLength(2);
+  write('README.md','keep');
+  expect(()=>run(['scan',root,'--markdown',path('README.md')])).toThrow(/unrelated/);
+  expect(read('README.md')).toBe('keep');
+});
+
+it('round trips UTF-8 nested files via CLI with an external backup and keeps originals',()=>{
+  vi.spyOn(console,'log').mockImplementation(()=>{});
+  mkdirSync(path('src/icons'),{recursive:true});
+  const name='src/icons/图.svg', original='\ufeff'+svg+'\r\n';
+  write(name,original);
+  const args=[path('src'),'--backup-dir',path('saved')];
+  expect(run(['fix',...args,'--apply'])).toBe(0);
+  expect(read(name)).toContain('currentColor');
+  expect(run(['rollback',...args])).toBe(0);
+  expect(read(name)).toBe(original);
+  expect(read('saved/icons/图.svg')).toBe(original);
+  expect(rollback(path('src'),{backupDir:path('saved')}).paths).toEqual([]);
+});
+
+const backup='.svg-theme-audit-backups/';
+const manifest=backup+'manifest.json';
+function applyBatch() {
+  mkdirSync(path('icons'));
+  write('a.svg',svg);
+  write('icons/b.svg',svg);
+  fix(root,{apply:true});
+  return JSON.parse(read(manifest));
+}
+
+it('can finish restoring a partially applied batch from the default location',()=>{
+  applyBatch();
+  write('a.svg',svg);
+  expect(rollback(root).paths).toEqual(['icons/b.svg']);
+  expect(read('icons/b.svg')).toBe(svg);
+});
+
+it.each(['../outside.svg','icons/../../outside.svg','..\\outside.svg','/abs.svg',
+  'C:/outside.svg','C:outside.svg','//server/icon.svg','icons//b.svg','./a.svg','icons/b.svg:stream.svg',
+  'icons/../a.svg','icons/.. /x.svg','.git/x.svg','file.txt','a.svg','bad\0name.svg'])(
+  'rejects unsafe or duplicate paths before restoring anything: %s',bad=>{
+    const data=applyBatch();
+    data.files[1].path=bad;
+    write(manifest,JSON.stringify(data));
+    expect(()=>rollback(root)).toThrow(/path/);
+    expect(read('a.svg')).toContain('currentColor');
+  });
+
+it.each(['marker','manifest','wrong root','digest','original','edited','missing','hard link'])(
+  'preflights every entry and refuses invalid backups or conflicts (%s)',problem=>{
+    const data=applyBatch();
+    const last='icons/b.svg';
+    switch(problem) {
+      case 'marker': write(backup+'.svg-theme-audit-backup','bad');break;
+      case 'manifest': write(manifest,'{');break;
+      case 'wrong root': write(manifest,JSON.stringify({...data,root:path('icons')}));break;
+      case 'digest': data.files[1].sha256='0'.repeat(64);write(manifest,JSON.stringify(data));break;
+      case 'original': write(backup+last,svg.replace('#111','#222'));break;
+      case 'edited': write(last,'user edits');break;
+      case 'missing': rmSync(path(last));break;
+      case 'hard link': linkSync(path(last),path('alias.svg'));break;
+    }
+    expect(()=>rollback(root)).toThrow();
+    expect(read('a.svg')).toContain('currentColor');
+    if(problem==='edited') expect(read(last)).toBe('user edits');
+  });
+
+it.each(['icons',backup+'icons'])('rejects linked directories on either side (%s)',dir=>{
+  applyBatch();
+  renameSync(path(dir),path('elsewhere'));
+  symlinkSync(path('elsewhere'),path(dir),'junction');
+  expect(()=>rollback(root)).toThrow(/Unsafe directory/);
   expect(read('a.svg')).toContain('currentColor');
 });

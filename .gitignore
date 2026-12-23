@@ -6,6 +6,7 @@ coverage/
 *.tsbuildinfo
 *.tgz
 demo-report.html
+demo-report.md
 audit.html
 .DS_Store
 *.log

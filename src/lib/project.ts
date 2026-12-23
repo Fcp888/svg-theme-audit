@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, extname, join, relative, resolve, sep } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { analyzeThemes, parseTokens, type Options, type Themes } from './cssTokens.js';
 import { inlineSvgs, inspectSvg, svgAuditor } from './svgAudit.js';
 
@@ -38,7 +38,7 @@ export function scan(dir:string,options:Options={}) {
     }
   }
   const analysis=analyzeThemes(themes,options);
-  const {audit,current}=svgAuditor(themes,analysis);
+  const {audit,current}=svgAuditor(themes,analysis,options.apca);
   const svgs=sources.map(({source,path,inline})=>audit(source,path,inline,analysis.issues));
   const errors=analysis.issues.filter(i=>i.severity==='error').length;
   const summary={scannedFiles,svgs:svgs.length,pairs:analysis.pairs.length,errors,
@@ -51,29 +51,58 @@ interface Change {path:string;original:Buffer;replacement:string;mode:number}
 export interface FixOptions {apply?:boolean;backupDir?:string}
 
 // Check each existing path component before writing to a backup location.
-function ensureDirectory(path:string) {
+function ensureDirectory(path:string,create=false) {
   const parent=dirname(path);
-  if(parent!==path) ensureDirectory(parent);
+  if(parent!==path) ensureDirectory(parent,create);
   const stat=lstatSync(path,{throwIfNoEntry:false});
-  if(!stat) mkdirSync(path);
-  else if(stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Unsafe backup path: '+path);
+  if(!stat && create) mkdirSync(path);
+  else if(!stat?.isDirectory() || stat.isSymbolicLink()) throw new Error('Unsafe directory: '+path);
+}
+
+function regularFile(path:string) {
+  const stat=lstatSync(path);
+  if(!stat.isFile() || stat.nlink!==1) throw new Error('Unsafe file: '+path);
+  return stat;
 }
 
 function replace(path:string,change:Change) {
   const tmp=path+'.'+randomUUID()+'.tmp';
-  if(lstatSync(path).isSymbolicLink() || !readFileSync(path).equals(change.original))
-    throw new Error('Source changed during fix: '+path);
+  ensureDirectory(dirname(path));
+  regularFile(path);
+  if(!readFileSync(path).equals(change.original))
+    throw new Error('Source changed during operation: '+path);
   writeFileSync(tmp,change.replacement,{flag:'wx',mode:change.mode});
   try {renameSync(tmp,path)}
   catch(error) {unlinkSync(tmp);throw error}
 }
 
-export function fix(dir:string,options:FixOptions={}) {
+function contains(parent:string,path:string) {
+  const rel=relative(parent,path);
+  return !isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+sep);
+}
+
+function locations(dir:string,backupDir?:string) {
   const root=realpathSync(dir);
-  const backup=options.backupDir!==undefined?resolve(options.backupDir):join(root,backupFolder);
-  const inside=relative(backup,root);
-  if(!inside || (!isAbsolute(inside) && inside!=='..' && !inside.startsWith('..'+sep)))
+  const backup=backupDir!==undefined?resolve(backupDir):join(root,backupFolder);
+  if(contains(backup,root))
     throw new Error('Backup must not contain the source directory');
+  return {root,backup};
+}
+
+const manifestName='manifest.json';
+const digest=(data:Buffer)=>createHash('sha256').update(data).digest('hex');
+interface Entry {path:string;sha256:string}
+
+// The manifest uses portable slash-separated paths, even on Windows.
+function validatePath(path:string) {
+  if(typeof path!=='string' || extname(path).toLowerCase()!=='.svg' ||
+    path.split('/').some(p=>!p || /[\\:\x00-\x1f]|[. ]$/.test(p) || ignore.has(p.toLowerCase()) ||
+      /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(p)))
+    throw new Error('Unsafe SVG path in backup: '+path);
+}
+
+export function fix(dir:string,options:FixOptions={}) {
+  const {root,backup}=locations(dir,options.backupDir);
   const changes:Change[]=[], skipped:{path:string;reason:string}[]=[];
   for(const path of files(root,backup)) {
     if(extname(path).toLowerCase()!=='.svg') continue;
@@ -86,20 +115,65 @@ export function fix(dir:string,options:FixOptions={}) {
     else changes.push({path,original,replacement,mode:stat.mode});
   }
   if(options.apply && changes.length) {
-    ensureDirectory(backup);
-    if(!existsSync(join(backup,marker))) {
-      if(readdirSync(backup).length) throw new Error('Choose an empty backup directory: '+backup);
-      writeFileSync(join(backup,marker),'svg-theme-audit\n',{flag:'wx'});
-    }
+    for(const change of changes) validatePath(change.path);
+    ensureDirectory(backup,true);
+    if(readdirSync(backup).length) throw new Error('Backup already exists. Choose an empty directory: '+backup);
+    writeFileSync(join(backup,marker),'svg-theme-audit\n',{flag:'wx'});
     for(const {path} of changes) {
       const target=join(backup,path);
-      ensureDirectory(dirname(target));
-      if(lstatSync(target,{throwIfNoEntry:false})) throw new Error('Backup already exists: '+target);
+      ensureDirectory(dirname(target),true);
     }
     // Complete the backup pass before making the first source edit.
     for(const change of changes)
       writeFileSync(join(backup,change.path),change.original,{flag:'wx',mode:change.mode});
+    const files=changes.map(({path,original})=>({path,sha256:digest(original)}));
+    writeFileSync(join(backup,manifestName),JSON.stringify({version:1,root,files},null,2)+'\n',{flag:'wx'});
     for(const change of changes) replace(join(root,change.path),change);
   }
   return {apply:!!options.apply,backup,paths:changes.map(c=>c.path),skipped};
+}
+
+function readManifest(root:string,backup:string):Entry[] {
+  ensureDirectory(backup);
+  const tag=join(backup,marker), manifest=join(backup,manifestName);
+  regularFile(tag);
+  if(readFileSync(tag,'utf8')!=='svg-theme-audit\n') throw new Error('Invalid backup marker');
+  regularFile(manifest);
+  const data=JSON.parse(readFileSync(manifest,'utf8'));
+  if(data?.version!==1 || data.root!==root || !Array.isArray(data.files) || !data.files.length)
+    throw new Error('Invalid backup manifest or wrong source directory');
+  const seen=new Set<string>();
+  for(const entry of data.files) {
+    if(typeof entry?.sha256!=='string' || !/^[a-f0-9]{64}$/.test(entry.sha256))
+      throw new Error('Invalid backup manifest entry');
+    validatePath(entry.path);
+    const key=process.platform==='win32'?entry.path.toLowerCase():entry.path;
+    if(seen.has(key) || contains(backup,join(root,entry.path))) throw new Error('Invalid backup path: '+entry.path);
+    seen.add(key);
+  }
+  return data.files;
+}
+
+export function rollback(dir:string,options:Pick<FixOptions,'backupDir'>={}) {
+  const {root,backup}=locations(dir,options.backupDir);
+  const changes:Change[]=[];
+  // Verify the entire batch before writing. Derive the expected edit from the
+  // original SVG so a manifest cannot authorize overwriting unrelated data.
+  for(const {path,sha256} of readManifest(root,backup)) {
+    const saved=join(backup,path), file=join(root,path);
+    ensureDirectory(dirname(saved));
+    ensureDirectory(dirname(file));
+    regularFile(saved);
+    const {mode}=regularFile(file);
+    const bytes=readFileSync(saved), source=bytes.toString('utf8');
+    const {replacement}=inspectSvg(source,path);
+    if(digest(bytes)!==sha256 || !Buffer.from(source).equals(bytes) || !replacement)
+      throw new Error('Invalid backup SVG: '+path);
+    const current=readFileSync(file);
+    if(current.equals(bytes)) continue; // Already restored or apply was interrupted.
+    if(!current.equals(Buffer.from(replacement))) throw new Error('Source changed since fix: '+path);
+    changes.push({path,original:current,replacement:source,mode});
+  }
+  for(const change of changes) replace(join(root,change.path),change);
+  return {backup,paths:changes.map(c=>c.path)};
 }

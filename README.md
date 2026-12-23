@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Fcp888/svg-theme-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/Fcp888/svg-theme-audit/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Node 20+](https://img.shields.io/badge/node-20%2B-blue.svg)](#quick-start)
+[![Node 22.13+](https://img.shields.io/badge/node-22.13%2B-blue.svg)](#quick-start)
 
 **Catch dark-mode-invisible SVG icons and broken light/dark CSS variable contrast pairs before shipping.** Generates a standalone offline Light/Dark HTML visual matrix report and safely converts eligible monochrome SVGs to `currentColor`.
 
@@ -16,43 +16,79 @@
 
 ### Quick start
 
+Use Node.js **22.13 or later**. From the repository root, build the CLI and try the bundled examples.
+
 ```sh
 npm ci
 npm run build
-node dist/cli.js scan demo --report demo-report.html
-node dist/cli.js scan ./src --json --ci
-node dist/cli.js fix ./src/icons                 # dry-run preview (default)
-node dist/cli.js fix ./src/icons --apply --backup-dir .svg-backup
+node dist/bin.js scan demo --report demo-report.html --markdown demo-report.md --apca
+node dist/bin.js scan demo --json
+node dist/bin.js fix demo/icons
 ```
+
+Open `demo-report.html` for side-by-side previews or `demo-report.md` for the findings table. The demo includes deliberate failures. The installed command is `svg-theme-audit`.
+
+### GitHub Actions
+
+After building, point the scan at your project. This Bash step appends to the current step summary, even when contrast errors fail the step.
+
+```yaml
+- name: Check theme contrast
+  shell: bash
+  run: node dist/bin.js scan ./src --ci --markdown "$GITHUB_STEP_SUMMARY" --apca
+```
+
+- `--ci` exits with `1` for contrast errors. Warnings alone exit with `0`. Usage and I/O errors exit with `2`.
+- `--markdown audit.md` writes a local report with counts, affected themes, token pairs and SVG paths. Each SVG finding uses its lowest WCAG ratio for that theme. Add `--json` for machine-readable stdout.
+- `--apca` adds a signed [APCA Lc](https://github.com/Myndex/apca-w3) hint to HTML, Markdown and JSON (`apcaLc`). Positive values indicate dark on light, negative values indicate light on dark. Only unrounded WCAG 2.1 ratios determine pass/fail.
+
+### Apply and undo
+
+`fix` previews eligible standalone icons by default. Applying replaces explicit monochrome paints with `currentColor` and preserves `fill="none"` and `stroke="none"`.
+
+```sh
+node dist/bin.js fix demo/icons --apply --backup-dir .svg-theme-audit-backups
+node dist/bin.js rollback demo/icons --backup-dir .svg-theme-audit-backups
+```
+
+Use the same source and backup paths for both commands. Omitting `--backup-dir` on both uses `<dir>/.svg-theme-audit-backups`. Choose a fresh directory per batch. Rollback keeps the backups, checks the entire batch before writing and refuses changed files, links or unsafe paths. It requires the `manifest.json` created by v0.2.0. Keep older backups for manual recovery.
 
 ### What it checks
 
-- **CSS theme tokens (`src/lib/cssTokens.ts`)**: Parses light (`:root`, `html`, `[data-theme="light"]`, `.light`) and dark (`[data-theme="dark"]`, `.dark`, `@media (prefers-color-scheme: dark)`) scopes, resolves chained `var(--x, fallback)` with circular-reference protection, composites translucent `rgba`/`hsla`/`#rrggbbaa` colors, and computes exact **WCAG 2.1 contrast ratios** (4.5:1 normal text, 3.0:1 UI/large text, 7.0:1 AAA).
-- **SVG visibility (`src/lib/svgAudit.ts`)**: Scans standalone `.svg` files and inline `<svg>` in `.html`/`.tsx`/`.jsx`/`.vue`. Classifies `monochrome-dark`, `monochrome-light`, `multi-color`, and `theme-aware` (`currentColor`, `var(--...)`, `prefers-color-scheme`), measuring contrast against your light and dark surface tokens.
-- **Safe `--fix`**: Rewrites only standalone single-color SVGs without gradients, images, or masks to `currentColor`, preserving `fill="none"`/`stroke="none"`. Dry-run is the default; `--apply` writes changes with optional `--backup-dir`.
-- **Self-contained HTML report (`src/lib/report.ts`)**: Side-by-side Light vs Dark preview cards for every token pair and SVG icon with AA/FAIL badges and XSS-safe escaping.
+- **CSS theme tokens** resolve chained `var()` fallbacks in global, light and dark scopes, including `prefers-color-scheme`. Colors include hex, RGB, space-separated `hsl()` / `hsla()` and [`oklch()`](https://www.w3.org/TR/css-color-4/#specifying-oklab-oklch). OKLCH channels are clipped to sRGB and alpha is composited before measuring contrast.
+- **WCAG 2.1** uses 4.5:1 for normal text and 3:1 for UI elements. The HTML report also marks AAA text at 7:1.
+- **SVG visibility** measures paints against both themes for standalone SVGs and inline SVGs in HTML, TSX, JSX and Vue. The offline HTML report previews each icon and token pair.
 
 ### Limits
 
 - Static CSS parsing does not execute JS-in-CSS runtime themes or Tailwind utility combinations inside class names.
-- Multi-color brand logos, illustrations, and gradient icons are intentionally never rewritten by `--fix`.
-- Inline `<svg>` inside `.tsx`/`.jsx`/`.vue` is audited in `scan` mode; automatic rewrites target standalone `.svg` files only.
+- `fix` skips inline SVGs, suspected brand assets, multi-color artwork and gradients.
 
 ## 中文说明
+
+请使用 **Node.js 22.13 或更高版本**，在仓库根目录运行以下命令。示例中有刻意保留的低对比度问题。
 
 ```sh
 npm ci
 npm run build
-node dist/cli.js scan demo --report demo-report.html
-node dist/cli.js scan ./src --ci
-node dist/cli.js fix ./src/icons                 # 默认预演，不改文件
-node dist/cli.js fix ./src/icons --apply --backup-dir .svg-backup
+node dist/bin.js scan demo --report demo-report.html --markdown demo-report.md --apca
+node dist/bin.js scan demo --json
+node dist/bin.js fix demo/icons                 # 默认预演，不改文件
 ```
 
-- **CSS 变量对比度**：解析浅色/深色作用域中的自定义属性，支持 `var()` 链式解析与循环引用保护、半透明颜色叠加合成，并按 WCAG 2.1 精确计算对比度（4.5:1 / 3.0:1 / 7.0:1）。
-- **SVG 隐形检测**：同时扫描独立 `.svg` 文件与 `.html`/`.tsx`/`.jsx`/`.vue` 中的内联 `<svg>`，区分深色单色、浅色单色、多色品牌图标及已适配主题图标（`currentColor` / `var()`）。
-- **安全修复**：仅将不含渐变/图片/遮罩的独立单色 SVG 改为 `currentColor`，保留 `none` 填充与描边；默认预演，加 `--apply` 才会落盘，建议配合 `--backup-dir` 留备份。
-- **离线 HTML 矩阵报告**：零外链单文件报告，浅色/深色底并排展示每枚图标与每组变量配对的实测对比度与通过/失败徽章。
+- **CSS 变量对比度**支持 `var()` 链式解析、空格分隔的 `hsl()` / `hsla()` 和 `oklch()`。先将颜色限制在 sRGB 色域内并合成透明度，再按 WCAG 2.1 判断是否通过。
+- **SVG 隐形检测**覆盖独立 SVG 和 HTML、TSX、JSX、Vue 中的内联 SVG。打开 HTML 离线预览浅色与深色效果，或查看 Markdown 中的问题明细与统计。
+- **可选提示**使用 `--apca` 在 JSON、Markdown 和 HTML 中显示 APCA Lc。正值表示浅底深色，负值表示深底浅色。该值不影响通过条件。
+- **持续集成**可在 GitHub Actions 的 Bash 步骤中运行 `node dist/bin.js scan ./src --ci --markdown "$GITHUB_STEP_SUMMARY"`。先追加摘要，再返回退出码。无错误时为 `0`，对比度错误为 `1`，用法或读写错误为 `2`。
+
+### 修复与回滚
+
+```sh
+node dist/bin.js fix demo/icons --apply --backup-dir .svg-theme-audit-backups
+node dist/bin.js rollback demo/icons --backup-dir .svg-theme-audit-backups
+```
+
+`fix --apply` 仅将符合条件的独立单色 SVG 改为 `currentColor`。两条命令都省略 `--backup-dir` 时，默认使用源目录内的 `.svg-theme-audit-backups`。每批使用新的备份目录。回滚会保留备份，写入前会核对整批清单、路径和文件内容。若文件有后续编辑，回滚会停止。旧版备份缺少 `manifest.json`，需手动恢复。
 
 ## Development / 测试
 
@@ -61,7 +97,5 @@ npx tsc --noEmit
 npm test
 npm run build
 ```
-
-84/84 unit and integration tests pass (`tests/cssTokens.test.ts`, `tests/svgAudit.test.ts`, `tests/project.test.ts`).
 
 [MIT](LICENSE) © Fcp888

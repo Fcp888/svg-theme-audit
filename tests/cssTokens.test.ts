@@ -1,5 +1,5 @@
 import {expect,it} from 'vitest';
-import {parseColor, composite, contrastRatio, grade, luminance, parseTokens, analyzeThemes, resolver} from '../src/index.js';
+import {parseColor, composite, contrastRatio, grade, luminance, parseTokens, analyzeThemes, resolver, apcaLc} from '../src/index.js';
 
 it.each([
   ['#AbC','#aabbcc'],['#1234','#11223344'],['#112233ff','#123'],
@@ -12,9 +12,59 @@ it.each([
   expect(parseColor(a)).toBeDefined();
   expect(parseColor(a)).toEqual(parseColor(b));
 });
-it.each(['','#ggg','rgb(2,2)','rgb(0 0 0 0)','rgba(1,2,3,)','hsl(120 1 1)','var(--red)','__proto__','red; color: blue'])('rejects %s',s=>expect(parseColor(s)).toBeUndefined());
+it.each(['','#ggg','rgb(2,2)','rgb(0 0 0 0)','rgba(1,2,3,)','hsl(120,1,1)','var(--red)','__proto__','red; color: blue'])('rejects %s',s=>expect(parseColor(s)).toBeUndefined());
 
 const black=parseColor('#000')!,white=parseColor('#fff')!;
+it.each([
+  ['hsl(-.5turn 100% 50%/20%)','#0ff3'],
+  ['HSLA(3.141592653589793rad 100% 50% / .4)','#0ff6'],
+  ['hsla(4.8e2deg 100% 50%)','lime'],
+  ['hsl(120 1 1)','hsl(120 1% 1%)'],
+  ['hsla(240 100 50% / 40%)','#00f6'],
+  ['hsl(none 100% 50% / 120%)','red'],
+  ['hsl(120 none none / none)','transparent'],
+  ['oklch(0% 0 0)','black'],['OKLCH(1 0 none)','white'],
+  ['oklch(120% 0.1 20 / .2)','#fff3']
+])('handles modern components in %s',(input,expected)=>{
+  expect(parseColor(input)).toEqual(parseColor(expected));
+});
+
+it.each([
+  ['oklch(62.795536% 0.25768331 29.233885)',[255,0,0]],
+  ['oklch(.86643961 .29482724 142.495339deg)',[0,255,0]],
+  ['oklch(.45201372 .31321437 264.05202)',[0,0,255]],
+  ['oklch(50% 0 0)',[99.086,99.086,99.086]],
+  ['oklch(.5 .1 180)',[0,117.207,101.352]]
+] as const)('converts and clips %s without rounding channels',(input,rgb)=>{
+  const result=parseColor(input)!;
+  rgb.forEach((value,i)=>expect(result[i]).toBeCloseTo(value,1));
+  expect(result[3]).toBe(1);
+});
+
+it('resolves OKLCH tokens with percent chroma, wrapped hue and slash alpha',()=>{
+  const audit=analyzeThemes(parseTokens(`:root{--bg:white;--triple:50% 25% -.5turn;
+    --text:oklch(var(--triple) / 50%)}.dark{--bg:black;--text:hsla(0 0% 100% / .5)}`));
+  const pair=audit.pairs[0];
+  expect(pair.light?.fg).toEqual(parseColor('oklch(.5 .1 180 / .5)'));
+  expect(pair.dark?.fg).toEqual([255,255,255,.5]);
+  expect(pair.dark?.ratio).toBeCloseTo(contrastRatio([127.5,127.5,127.5,1],black));
+  expect(parseColor('oklch(.5 -.2 20)')).toEqual(parseColor('oklch(.5 0 0)'));
+});
+
+it.each(['hsla(1 2% 3%, .5)','hsl(0 0% 0% /)','hsl(20x 0% 0%)','oklch(50%,0,0)',
+  'oklch(.5 .1)','oklch(.5 .1 0 .5)','oklch(.5 0 90%)','oklch(1 nope 0)',
+  'oklch(.5 0 0 / .5 / .2)','oklch(.5 1e309 0)','oklcha(0 0 0)'])(
+  'rejects invalid color %s',input=>expect(parseColor(input)).toBeUndefined());
+
+it('computes signed APCA Lc after compositing and suppresses very low contrast',()=>{
+  expect(apcaLc(black,white)).toBeCloseTo(106.04,2);
+  expect(apcaLc(white,black)).toBeCloseTo(-107.88,2);
+  expect(apcaLc(white,white)).toBe(0);
+  expect(apcaLc(parseColor('#fafafa')!,white)).toBe(0);
+  expect(apcaLc([0,0,0,.5],white)).toBe(apcaLc([127.5,127.5,127.5,1],white));
+  expect(()=>apcaLc(white,[0,0,0,.8])).toThrow(/opaque/);
+});
+
 it('uses WCAG sRGB coefficients and symmetric opaque contrast',()=>{
   expect(luminance(black)).toBe(0);
   expect(luminance(white)).toBe(1);
