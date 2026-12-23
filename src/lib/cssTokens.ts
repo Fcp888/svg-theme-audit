@@ -134,7 +134,7 @@ export function normalizeAllowColors(colors?: string[]) {
   const allowed = new Set<string>();
   for (const raw of colors ?? []) {
     const parsed = parseColor(raw);
-    if (!parsed) throw new Error(`Invalid --allow-color: ${raw}`);
+    if (!parsed) throw new Error(`Invalid --allow-color: ${raw} (use a CSS color like #0057ff or rgb(0, 87, 255))`);
     allowed.add(String(parsed));
   }
   return allowed;
@@ -162,7 +162,7 @@ export function analyzeThemes(themes:Themes, options:Options={}) {
     const override=options[mode==='light'?'lightBg':'darkBg'];
     const canvas=parseColor(defaults[mode])!;
     const bg=override===undefined ? colors[primary] ?? canvas : parseColor(override);
-    if(!bg) throw new Error(`Invalid --${mode}-bg: ${override}`);
+    if(!bg) throw new Error(`Invalid --${mode}-bg: ${override} (use a CSS color like #ffffff or #0f172a)`);
     return {colors,background:composite(bg,canvas),source:override!==undefined?'override':colors[primary]?primary:'default'};
   }
   const light=theme('light'), dark=theme('dark');

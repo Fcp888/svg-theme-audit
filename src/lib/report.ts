@@ -4,7 +4,7 @@ import { cssColor, grade, type Color, type Contrast } from './color.js';
 import { modes, type Mode } from './cssTokens.js';
 import type { Audit } from './project.js';
 
-const pkgVersion = (() => {
+export const pkgVersion = (() => {
   try {
     return (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version?: string }).version ?? '0.3.0';
   } catch {

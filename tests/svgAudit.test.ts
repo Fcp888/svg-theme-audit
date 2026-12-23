@@ -9,6 +9,7 @@ it.each([
   const svg=inspectSvg(`<svg><path fill="${paint}"/></svg>`);
   expect(svg.classification).toBe(classification);
   expect(Boolean(svg.replacement)).toBe(classification.startsWith('monochrome'));
+  if(classification==='theme-aware') expect(svg.skipReason).toBe('already theme-aware');
 });
 
 it('isolates nested and adjacent inline snippets, including JSX',()=>{

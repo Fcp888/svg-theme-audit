@@ -6,6 +6,13 @@ export type FixMode = 'currentColor' | 'media-query';
 export interface InspectOptions { mode?: FixMode; darkColor?: string }
 export const defaultDarkColor = '#f3f4f6';
 
+export function assertFixMode(mode?: string): FixMode {
+  const resolved = mode ?? 'currentColor';
+  if (resolved !== 'currentColor' && resolved !== 'media-query')
+    throw new Error(`Invalid --mode "${resolved}": use currentColor or media-query`);
+  return resolved;
+}
+
 export function normalizeDarkColor(raw?: string) {
   const input = raw ?? defaultDarkColor;
   const parsed = parseColor(input);
@@ -76,8 +83,7 @@ interface PaintState {fill?:string;stroke?:string}
 interface Edit {start:number;end:number}
 interface TagClassEdit {insertAt:number;classes:string[];needsSpace:boolean}
 export function inspectSvg(source:string, path='icon.svg', inline=false, options:InspectOptions={}) {
-  const mode: FixMode = options.mode ?? 'currentColor';
-  if (mode !== 'currentColor' && mode !== 'media-query') throw new Error(`Unsupported fix mode: ${mode}`);
+  const mode = assertFixMode(options.mode);
   const darkColor = mode === 'media-query' ? normalizeDarkColor(options.darkColor) : defaultDarkColor;
   const markup=inline?normalize(source):source;
   const paints=new Set<string>(), edits:Edit[]=[], classEdits:TagClassEdit[]=[];
@@ -166,7 +172,7 @@ export function inspectSvg(source:string, path='icon.svg', inline=false, options
   if(invalid) reject('invalid XML');
   if(!shapes || shapes>12 || markup.length>8192) reject('outside simple icon limits');
   if(!classification.startsWith('monochrome') || !only || only[3]!==1 || unknown || !edits.length || markup.includes('&'))
-    reject('requires review');
+    reject(classification==='theme-aware'?'already theme-aware':'requires review');
   if(mode==='media-query') {
     if(classification==='monochrome-light') reject('already light monochrome');
     if(svgOpenEnd<0 || markup.slice(0,svgOpenEnd).trimEnd().endsWith('/>')) reject('invalid SVG root');

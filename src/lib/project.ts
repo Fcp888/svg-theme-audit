@@ -2,14 +2,14 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { dirname, isAbsolute, extname, join, relative, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { analyzeThemes, parseTokens, type Options, type Themes } from './cssTokens.js';
-import { inlineSvgs, inspectSvg, normalizeDarkColor, svgAuditor, type FixMode } from './svgAudit.js';
+import { assertFixMode, inlineSvgs, inspectSvg, normalizeDarkColor, svgAuditor, type FixMode } from './svgAudit.js';
 
 const backupFolder='.svg-theme-audit-backups', marker='.svg-theme-audit-backup';
 const ignore=new Set(['node_modules','.git','.next','.nuxt','.cache','.turbo','.output','.scratch','.vite','out','dist','build','coverage','vendor',backupFolder]);
 const hosts=new Set(['.html','.vue','.tsx','.jsx']);
 const styles=new Set(['.css','.scss']);
 
-function normCase(p: string) {
+export function normCase(p: string) {
   return process.platform === 'win32' ? p.toLowerCase() : p;
 }
 
@@ -119,8 +119,7 @@ function validatePath(path:string) {
 
 export function fix(dir:string,options:FixOptions={}) {
   const {root,backup}=locations(dir,options.backupDir);
-  const fixMode:FixMode=options.mode ?? 'currentColor';
-  if(fixMode!=='currentColor' && fixMode!=='media-query') throw new Error(`Unsupported fix mode: ${fixMode}`);
+  const fixMode=assertFixMode(options.mode);
   const darkColor=fixMode==='media-query'?normalizeDarkColor(options.darkColor):undefined;
   const changes:Change[]=[], skipped:{path:string;reason:string}[]=[];
   for(const path of files(root,backup)) {
@@ -159,7 +158,9 @@ function readManifest(root:string,backup:string):{files:Entry[];mode:FixMode;dar
   regularFile(tag);
   if(readFileSync(tag,'utf8')!=='svg-theme-audit\n') throw new Error('Invalid backup marker');
   regularFile(manifest);
-  const data=JSON.parse(readFileSync(manifest,'utf8'));
+  let data;
+  try { data=JSON.parse(readFileSync(manifest,'utf8')); }
+  catch { throw new Error('Invalid backup manifest JSON: '+manifest); }
   if(data?.version!==1 || data.root!==root || !Array.isArray(data.files) || !data.files.length)
     throw new Error('Invalid backup manifest or wrong source directory');
   const mode:FixMode=data.mode ?? 'currentColor';
@@ -170,7 +171,7 @@ function readManifest(root:string,backup:string):{files:Entry[];mode:FixMode;dar
     if(typeof entry?.sha256!=='string' || !/^[a-f0-9]{64}$/.test(entry.sha256))
       throw new Error('Invalid backup manifest entry');
     validatePath(entry.path);
-    const key=process.platform==='win32'?entry.path.toLowerCase():entry.path;
+    const key=normCase(entry.path);
     if(seen.has(key) || contains(backup,join(root,entry.path))) throw new Error('Invalid backup path: '+entry.path);
     seen.add(key);
   }

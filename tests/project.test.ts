@@ -3,7 +3,7 @@ import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync,
 import { join,resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { scan,fix,rollback,reportHtml,reportMarkdown,parseColor,contrastRatio } from '../src/index.js';
-import {run} from '../src/cli.js';
+import {run, formatCliError} from '../src/cli.js';
 
 let root:string;
 const path=(name:string)=>join(root,name);
@@ -314,4 +314,91 @@ it('downgrades allowlisted normalized colors to info so CI passes',()=>{
   expect(out.summary.errors).toBe(0);
   expect(out.summary.infos).toBeGreaterThanOrEqual(2);
   expect(out.issues.some((i:{code:string;severity:string})=>i.code==='allowed-color' && i.severity==='info')).toBe(true);
+});
+
+it('prints version matching package.json and copy-paste help examples',()=>{
+  const log=vi.spyOn(console,'log').mockImplementation(()=>{});
+  const pkgVersion=JSON.parse(readFileSync(resolve('package.json'),'utf8')).version;
+  expect(run(['--version'])).toBe(0);
+  expect(run(['-V'])).toBe(0);
+  expect(log.mock.calls[0][0]).toBe(pkgVersion);
+  expect(log.mock.calls[1][0]).toBe(pkgVersion);
+  log.mockClear();
+  expect(run(['--help'])).toBe(0);
+  expect(run(['-h'])).toBe(0);
+  const helpText=String(log.mock.calls[0][0]);
+  expect(helpText).toContain(`v${pkgVersion}`);
+  expect(helpText).toContain('Examples:');
+  expect(helpText).toContain('scan ./src --report audit.html');
+  expect(helpText).toContain('fix ./src/icons --apply');
+  expect(helpText).toContain('--sarif audit.sarif');
+  expect(helpText).toContain('rollback <dir>');
+});
+
+it('shows plain-language dark-mode summary and next steps only in non-JSON mode',()=>{
+  const log=vi.spyOn(console,'log').mockImplementation(()=>{});
+  expect(run(['scan',root])).toBe(0);
+  expect(log.mock.calls.flat().join('\n')).toContain('No SVGs or CSS theme tokens found');
+
+  log.mockClear();
+  write('dark.svg',svg);
+  write('light.svg','<svg><path fill="#fff"/></svg>');
+  write('broken.svg','<svg><path fill="#000"');
+  expect(run(['scan',root])).toBe(0);
+  const output=log.mock.calls.flat().join('\n');
+  expect(output).toContain('Dark mode SVGs: 1 failing · 1 passing · 1 unverified | Light mode: 1 failing');
+  expect(output).toContain('--report audit.html --apca');
+  expect(output).toContain('svg-theme-audit fix');
+  expect(output).toContain('--mode media-query');
+
+  log.mockClear();
+  expect(run(['scan',root,'--json'])).toBe(0);
+  expect(log).toHaveBeenCalledTimes(1);
+  expect(()=>JSON.parse(String(log.mock.calls[0][0]))).not.toThrow();
+});
+
+it('shows skipped reasons and copy-paste apply/rollback hints in fix output',()=>{
+  const log=vi.spyOn(console,'log').mockImplementation(()=>{});
+  write('dark.svg',svg);
+  write('theme.svg','<svg><path fill="currentColor"/></svg>');
+  write('logo.svg',svg);
+  expect(run(['fix',root,'--mode','media-query','--dark-color','#e5e7eb'])).toBe(0);
+  const dryText=log.mock.calls.flat().join('\n');
+  expect(dryText).toContain('Skipped theme.svg (already theme-aware)');
+  expect(dryText).toContain('Skipped logo.svg (possible brand asset)');
+  expect(dryText).toContain('--apply --mode media-query --dark-color #e5e7eb');
+
+  log.mockClear();
+  const backupDir=path('bak');
+  expect(run(['fix',root,'--apply','--backup-dir',backupDir])).toBe(0);
+  const applyText=log.mock.calls.flat().join('\n');
+  expect(applyText).toContain('Undo: svg-theme-audit rollback');
+  expect(applyText).toContain('--backup-dir');
+});
+
+it('formats usage, missing path, file-as-dir, permission and unknown option errors cleanly',()=>{
+  expect(()=>run([])).toThrow(/Missing command/);
+  expect(()=>run(['wat'])).toThrow(/Unknown command "wat"/);
+  expect(()=>run(['scan'])).toThrow(/Missing target directory/);
+  expect(()=>run(['scan','a','b'])).toThrow(/Expected a single target directory/);
+  expect(()=>run(['fix',root,'--mode','bogus'])).toThrow(/Invalid --mode "bogus"/);
+
+  let caught:unknown;
+  try { run(['scan',root,'--css','theme.css']); } catch(e) { caught=e; }
+  expect(formatCliError(caught)).toContain('--help');
+
+  write('single.svg',svg);
+  expect(()=>run(['scan',path('missing-dir')])).toThrow();
+  try { run(['scan',path('missing-dir')]); } catch(e) { caught=e; }
+  expect(formatCliError(caught)).toContain('Path not found:');
+
+  try { run(['scan',path('single.svg')]); } catch(e) { caught=e; }
+  expect(formatCliError(caught)).toContain('Expected a directory, got a file:');
+
+  expect(formatCliError(Object.assign(new Error('nope'),{code:'EACCES',path:'/secret.svg'}))).toContain('Permission denied: /secret.svg');
+  expect(formatCliError(Object.assign(new Error('dir'),{code:'EISDIR',path:'/folder'}))).toContain('Expected a file, got a directory: /folder');
+
+  applyBatch();
+  write(manifest,'{');
+  expect(()=>rollback(root)).toThrow(/Invalid backup manifest JSON:/);
 });

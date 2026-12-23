@@ -21,12 +21,14 @@ Use Node.js **20 or later**. From the repository root, build the CLI and try the
 ```sh
 npm ci
 npm run build
+node dist/bin.js --help                                         # copy-paste examples & flags
+node dist/bin.js scan demo                                      # read-only audit + next steps
 node dist/bin.js scan demo --report demo-report.html --markdown demo-report.md --apca
 node dist/bin.js scan demo --json
 node dist/bin.js fix demo/icons
 ```
 
-Open `demo-report.html` for side-by-side previews or `demo-report.md` for the findings table. The demo includes deliberate failures. The installed command is `svg-theme-audit`.
+Open `demo-report.html` for side-by-side previews or `demo-report.md` for the findings table. The demo includes deliberate failures. The installed command is `svg-theme-audit` (`-V` / `--version` prints the package version).
 
 ### GitHub Actions
 
@@ -79,6 +81,8 @@ Use the same source and backup paths for both commands. Omitting `--backup-dir` 
 ```sh
 npm ci
 npm run build
+node dist/bin.js --help                         # 常用示例与参数说明（-V 查看版本）
+node dist/bin.js scan demo                      # 只读审计并给出下一步命令
 node dist/bin.js scan demo --report demo-report.html --markdown demo-report.md --apca
 node dist/bin.js scan demo --json
 node dist/bin.js fix demo/icons                 # 默认预演，不改文件
