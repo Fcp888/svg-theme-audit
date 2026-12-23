@@ -1,7 +1,16 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { cssColor, grade, type Color, type Contrast } from './color.js';
 import { modes, type Mode } from './cssTokens.js';
 import type { Audit } from './project.js';
+
+const pkgVersion = (() => {
+  try {
+    return (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version?: string }).version ?? '0.3.0';
+  } catch {
+    return '0.3.0';
+  }
+})();
 
 const escape=(s:string)=>s.replaceAll('&','&amp;').replaceAll('<','&lt;')
   .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
@@ -9,10 +18,14 @@ const escape=(s:string)=>s.replaceAll('&','&amp;').replaceAll('<','&lt;')
 function preview(markup:string,report:Audit,mode:Mode) {
   const vars=Object.entries(report[mode].colors).filter(([name])=>/^--[\w-]+$/.test(name))
     .map(([name,c])=>name+':'+cssColor(c)).join(';');
+  // Unwrap @media (prefers-color-scheme: dark) in the isolated preview copy so
+  // both columns render accurately regardless of the viewer's OS theme.
+  const themed=markup.replace(/@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/gi,
+    (_,inner:string)=>mode==='dark'?inner:'');
   // An SVG loaded as an image has its own CSS context. Supply the assumed
   // inherited colors inside it, never splice source markup into report HTML.
   const style=`<style>:root{color:${cssColor(report.current[mode])};${vars}}</style>`;
-  const svg=markup.replace(/<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/i,tag=>{
+  const svg=themed.replace(/<svg\b(?:[^>"']|"[^"]*"|'[^']*')*>/i,tag=>{
     const ns=/\sxmlns\s*=/.test(tag)?'':' xmlns="http://www.w3.org/2000/svg"';
     const closed=tag.endsWith('/>');
     return tag.replace(/\/?>$/,ns+'>')+style+(closed?'</svg>':'');
@@ -118,7 +131,7 @@ export function reportHtml(report:Audit) {
 <h1>Theme contrast</h1><p>${summary.scannedFiles} files scanned · Light and dark previews on ${escape(report.light.source)} / ${escape(report.dark.source)}</p>
 <div class="stats"><span><strong>${svgs.length}</strong>SVGs</span><span><strong>${pairs.length}</strong>Token pairs</span>
 <span><strong class="errors">${summary.errors}</strong>Errors</span><span><strong>${summary.warnings}</strong>Warnings</span>
-<span><strong class="fix">${summary.fixable}</strong>Fixable SVGs</span></div></div></header>
+${summary.infos?`<span><strong>${summary.infos}</strong>Info</span>`:''}<span><strong class="fix">${summary.fixable}</strong>Fixable SVGs</span></div></div></header>
 <nav><div><input type="search" aria-label="Filter matrix" placeholder="Find an icon or token…">
 <button aria-pressed="false">Failures only</button><output aria-live="polite">${svgs.length+pairs.length} visible</output></div></nav>
 <main>${section('SVG visibility',svgs.length,icons)}${section('Token contrast',pairs.length,tokens)}
@@ -144,7 +157,7 @@ export function reportMarkdown({summary:s,issues}:Audit) {
   const pairs=issues.filter(i=>i.code==='low-contrast' || i.code==='collision');
   const failing=new Set(pairs.map(i=>i.target)).size;
   const lines=[markdownHeading,'',
-    `**${count(s.errors,'error')} · ${count(s.warnings,'warning')}**`,'',
+    `**${count(s.errors,'error')} · ${count(s.warnings,'warning')}${s.infos?` · ${s.infos} info`:''}**`,'',
     [count(s.scannedFiles,'file'),count(s.svgs,'SVG'),count(s.pairs,'token pair'),count(s.fixable,'fixable SVG')].join(' · '),'',
     `${count(failing,'failing token pair')} · ${count(dark.length,'low-contrast SVG')} in dark mode`,''];
   if(!issues.length) return [...lines,'No findings.',''].join('\n');
@@ -214,7 +227,7 @@ export function reportSarif({ issues }: Audit) {
       tool: {
         driver: {
           name: 'svg-theme-audit',
-          version: '0.3.0',
+          version: pkgVersion,
           informationUri: 'https://github.com/Fcp888/svg-theme-audit',
           rules,
         },

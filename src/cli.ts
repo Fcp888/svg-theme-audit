@@ -18,7 +18,9 @@ Exit codes   0 success   1 CI contrast errors   2 usage or I/O error`;
 
 function writeMarkdown(path:string,content:string) {
   const summary=process.env.GITHUB_STEP_SUMMARY;
-  const append=summary && resolve(path)===resolve(summary);
+  const append=summary && (process.platform==='win32'
+    ? resolve(path).toLowerCase()===resolve(summary).toLowerCase()
+    : resolve(path)===resolve(summary));
   const stat=lstatSync(path,{throwIfNoEntry:false});
   if(stat && (!stat.isFile() || stat.nlink!==1 ||
     (!append && stat.size && !readFileSync(path,'utf8').startsWith(markdownHeading+'\n'))))

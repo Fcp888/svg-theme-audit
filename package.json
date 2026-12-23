@@ -28,7 +28,7 @@
     "cli"
   ],
   "engines": {
-    "node": ">=22.13"
+    "node": ">=20.0.0"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json",

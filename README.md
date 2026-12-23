@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Fcp888/svg-theme-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/Fcp888/svg-theme-audit/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Node 22.13+](https://img.shields.io/badge/node-22.13%2B-blue.svg)](#quick-start)
+[![Node 20+](https://img.shields.io/badge/node-20%2B-blue.svg)](#quick-start)
 
 **Catch dark-mode-invisible SVG icons and broken light/dark CSS variable contrast pairs before shipping.** Generates a standalone offline Light/Dark HTML visual matrix report and safely converts eligible monochrome SVGs to `currentColor`.
 
@@ -16,7 +16,7 @@
 
 ### Quick start
 
-Use Node.js **22.13 or later**. From the repository root, build the CLI and try the bundled examples.
+Use Node.js **20 or later**. From the repository root, build the CLI and try the bundled examples.
 
 ```sh
 npm ci
@@ -74,7 +74,7 @@ Use the same source and backup paths for both commands. Omitting `--backup-dir` 
 
 ## 中文说明
 
-请使用 **Node.js 22.13 或更高版本**，在仓库根目录运行以下命令。示例中有刻意保留的低对比度问题。
+请使用 **Node.js 20 或更高版本**，在仓库根目录运行以下命令。示例中有刻意保留的低对比度问题。
 
 ```sh
 npm ci

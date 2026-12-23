@@ -9,8 +9,22 @@ const ignore=new Set(['node_modules','.git','.next','.nuxt','.cache','.turbo','.
 const hosts=new Set(['.html','.vue','.tsx','.jsx']);
 const styles=new Set(['.css','.scss']);
 
+function normCase(p: string) {
+  return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
+function realResolve(target: string): string {
+  const abs = resolve(target);
+  try { return realpathSync(abs); }
+  catch {
+    const parent = dirname(abs);
+    if (parent === abs) return abs;
+    return join(realResolve(parent), abs.slice(parent.length).replace(/^[\\/]+/, ''));
+  }
+}
+
 function* files(root:string,skip?:string,dir=root):Generator<string> {
-  if(dir===skip || existsSync(join(dir,marker))) return;
+  if((skip && normCase(dir)===normCase(skip)) || existsSync(join(dir,marker))) return;
   const entries=readdirSync(dir,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
   for(const entry of entries) {
     if(entry.isSymbolicLink() || ignore.has(entry.name.toLowerCase())) continue;
@@ -79,13 +93,13 @@ function replace(path:string,change:Change) {
 }
 
 function contains(parent:string,path:string) {
-  const rel=relative(parent,path);
+  const rel=relative(normCase(parent),normCase(path));
   return !isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+sep);
 }
 
 function locations(dir:string,backupDir?:string) {
   const root=realpathSync(dir);
-  const backup=backupDir!==undefined?resolve(backupDir):join(root,backupFolder);
+  const backup=backupDir!==undefined?realResolve(backupDir):join(root,backupFolder);
   if(contains(backup,root))
     throw new Error('Backup must not contain the source directory');
   return {root,backup};
