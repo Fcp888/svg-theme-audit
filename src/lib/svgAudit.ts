@@ -1,6 +1,18 @@
 import { SaxesParser } from 'saxes';
 import { measureContrast, parseColor, thresholds, type Color, type Contrast } from './color.js';
-import { modes, resolver, type Issue, type Mode, type Themes, type analyzeThemes } from './cssTokens.js';
+import { modes, normalizeAllowColors, resolver, type Issue, type Mode, type Themes, type analyzeThemes } from './cssTokens.js';
+
+export type FixMode = 'currentColor' | 'media-query';
+export interface InspectOptions { mode?: FixMode; darkColor?: string }
+export const defaultDarkColor = '#f3f4f6';
+
+export function normalizeDarkColor(raw?: string) {
+  const input = raw ?? defaultDarkColor;
+  const parsed = parseColor(input);
+  if (!parsed || parsed[3] !== 1) throw new Error(`Invalid --dark-color: ${input} (use an opaque solid color like #f3f4f6)`);
+  const hex = parsed.slice(0, 3).map(v => Math.round(v).toString(16).padStart(2, '0')).join('');
+  return '#' + hex;
+}
 
 export type Classification = 'monochrome-dark'|'monochrome-light'|'multi-color'|'theme-aware'|'unknown';
 export interface Sample extends Contrast { paint:string; color:Color }
@@ -62,11 +74,15 @@ function neutral(color:Color) {
 
 interface PaintState {fill?:string;stroke?:string}
 interface Edit {start:number;end:number}
-export function inspectSvg(source:string, path='icon.svg', inline=false) {
+interface TagClassEdit {insertAt:number;classes:string[];needsSpace:boolean}
+export function inspectSvg(source:string, path='icon.svg', inline=false, options:InspectOptions={}) {
+  const mode: FixMode = options.mode ?? 'currentColor';
+  if (mode !== 'currentColor' && mode !== 'media-query') throw new Error(`Unsupported fix mode: ${mode}`);
+  const darkColor = mode === 'media-query' ? normalizeDarkColor(options.darkColor) : defaultDarkColor;
   const markup=inline?normalize(source):source;
-  const paints=new Set<string>(), edits:Edit[]=[];
+  const paints=new Set<string>(), edits:Edit[]=[], classEdits:TagClassEdit[]=[];
   const stack:PaintState[]=[];
-  let complex=false, invalid=false, implicit=false, shapes=0, root=false;
+  let complex=false, invalid=false, implicit=false, shapes=0, root=false, svgOpenEnd=-1;
   let aware=/prefers-color-scheme/i.test(markup);
   let reason=inline?'inline source': brand.test(path)?'possible brand asset':undefined;
   const reject=(message:string)=>{ reason??=message };
@@ -110,12 +126,21 @@ export function inspectSvg(source:string, path='icon.svg', inline=false) {
     // substrings inside other values are never rewrite targets.
     const start=markup.lastIndexOf('<',parser.position-1);
     const tag=markup.slice(start,parser.position);
+    if(name==='svg' && svgOpenEnd<0) svgOpenEnd=parser.position;
+    const tagClasses:string[]=[];
     for(const m of tag.matchAll(/([^\s=<>]+)\s*=\s*("[^"]*"|'[^']*')/g)) {
       if(!/^(fill|stroke)$/.test(m[1])) continue;
       const raw=m[2].slice(1,-1);
       if(!parseColor(raw)) continue;
       const end=start+m.index+m[0].length-1;
       edits.push({start:end-raw.length,end});
+      const cls=m[1]==='fill'?'sta-fill':'sta-stroke';
+      if(!tagClasses.includes(cls)) tagClasses.push(cls);
+    }
+    if(tagClasses.length) {
+      const insertAt=tag.endsWith('/>')?parser.position-2:parser.position-1;
+      const prev=markup[insertAt-1] ?? '';
+      classEdits.push({insertAt,classes:tagClasses,needsSpace:!/\s/.test(prev)});
     }
   });
   parser.on('closetag',()=>{stack.pop()});
@@ -142,15 +167,35 @@ export function inspectSvg(source:string, path='icon.svg', inline=false) {
   if(!shapes || shapes>12 || markup.length>8192) reject('outside simple icon limits');
   if(!classification.startsWith('monochrome') || !only || only[3]!==1 || unknown || !edits.length || markup.includes('&'))
     reject('requires review');
+  if(mode==='media-query') {
+    if(classification==='monochrome-light') reject('already light monochrome');
+    if(svgOpenEnd<0 || markup.slice(0,svgOpenEnd).trimEnd().endsWith('/>')) reject('invalid SVG root');
+    if(/\bsta-(?:fill|stroke)\b/.test(markup) || /<style\b/i.test(markup)) reject('existing style or theme class');
+  }
   let replacement:string|undefined;
   if(!reason) {
-    replacement=source;
-    for(const edit of edits.reverse()) replacement=replacement.slice(0,edit.start)+'currentColor'+replacement.slice(edit.end);
+    if(mode==='media-query') {
+      const rules=[
+        classEdits.some(e=>e.classes.includes('sta-fill'))?`.sta-fill{fill:${darkColor};}`:'',
+        classEdits.some(e=>e.classes.includes('sta-stroke'))?`.sta-stroke{stroke:${darkColor};}`:'',
+      ].filter(Boolean).join('');
+      const styleBlock=`<style>@media (prefers-color-scheme: dark){${rules}}</style>`;
+      const ops=[
+        ...classEdits.map(e=>({at:e.insertAt,text:`${e.needsSpace?' ':''}class="${e.classes.join(' ')}"`})),
+        {at:svgOpenEnd,text:styleBlock},
+      ].sort((a,b)=>b.at-a.at);
+      replacement=source;
+      for(const op of ops) replacement=replacement.slice(0,op.at)+op.text+replacement.slice(op.at);
+    } else {
+      replacement=source;
+      for(const edit of edits.reverse()) replacement=replacement.slice(0,edit.start)+'currentColor'+replacement.slice(edit.end);
+    }
   }
   return {classification,paints:[...paints],markup,skipReason:reason,replacement};
 }
 
-export function svgAuditor(themes:Themes, analysis:ReturnType<typeof analyzeThemes>, apca=false) {
+export function svgAuditor(themes:Themes, analysis:ReturnType<typeof analyzeThemes>, apca=false, allowColors?:string[]) {
+  const allowed=normalizeAllowColors(allowColors);
   function context(mode:Mode) {
     const {colors,background}=analysis[mode];
     const current=colors['--text'] ?? colors['--foreground'] ?? colors['--fg'] ?? parseColor(mode==='light'?'black':'white')!;
@@ -170,7 +215,10 @@ export function svgAuditor(themes:Themes, analysis:ReturnType<typeof analyzeThem
         if(color) {
           const measurement=measureContrast(color,background,apca);
           result[mode].push({paint,color,...measurement});
-          if(!worst || measurement.ratio<worst.ratio) worst=measurement;
+          if(allowed.has(String(color))) {
+            if(measurement.ratio<thresholds.ui)
+              issues.push({target:path,mode,...measurement,code:'allowed-color',severity:'info'});
+          } else if(!worst || measurement.ratio<worst.ratio) worst=measurement;
         }
         else issues.push({target:path+' '+paint,mode,severity:'warning',code:'unresolved-paint'});
       }

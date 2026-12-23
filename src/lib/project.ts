@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { dirname, isAbsolute, extname, join, relative, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { analyzeThemes, parseTokens, type Options, type Themes } from './cssTokens.js';
-import { inlineSvgs, inspectSvg, svgAuditor } from './svgAudit.js';
+import { inlineSvgs, inspectSvg, normalizeDarkColor, svgAuditor, type FixMode } from './svgAudit.js';
 
 const backupFolder='.svg-theme-audit-backups', marker='.svg-theme-audit-backup';
 const ignore=new Set(['node_modules','.git','.next','.nuxt','.cache','.turbo','.output','.scratch','.vite','out','dist','build','coverage','vendor',backupFolder]);
@@ -38,17 +38,19 @@ export function scan(dir:string,options:Options={}) {
     }
   }
   const analysis=analyzeThemes(themes,options);
-  const {audit,current}=svgAuditor(themes,analysis,options.apca);
+  const {audit,current}=svgAuditor(themes,analysis,options.apca,options.allowColors);
   const svgs=sources.map(({source,path,inline})=>audit(source,path,inline,analysis.issues));
   const errors=analysis.issues.filter(i=>i.severity==='error').length;
+  const warnings=analysis.issues.filter(i=>i.severity==='warning').length;
+  const infos=analysis.issues.filter(i=>i.severity==='info').length;
   const summary={scannedFiles,svgs:svgs.length,pairs:analysis.pairs.length,errors,
-    warnings:analysis.issues.length-errors,fixable:svgs.filter(s=>!s.skipReason).length};
+    warnings,...(infos?{infos}:{}),fixable:svgs.filter(s=>!s.skipReason).length};
   return {summary,...analysis,current,svgs};
 }
 export type Audit=ReturnType<typeof scan>;
 
 interface Change {path:string;original:Buffer;replacement:string;mode:number}
-export interface FixOptions {apply?:boolean;backupDir?:string}
+export interface FixOptions {apply?:boolean;backupDir?:string;mode?:FixMode;darkColor?:string}
 
 // Check each existing path component before writing to a backup location.
 function ensureDirectory(path:string,create=false) {
@@ -103,12 +105,15 @@ function validatePath(path:string) {
 
 export function fix(dir:string,options:FixOptions={}) {
   const {root,backup}=locations(dir,options.backupDir);
+  const fixMode:FixMode=options.mode ?? 'currentColor';
+  if(fixMode!=='currentColor' && fixMode!=='media-query') throw new Error(`Unsupported fix mode: ${fixMode}`);
+  const darkColor=fixMode==='media-query'?normalizeDarkColor(options.darkColor):undefined;
   const changes:Change[]=[], skipped:{path:string;reason:string}[]=[];
   for(const path of files(root,backup)) {
     if(extname(path).toLowerCase()!=='.svg') continue;
     const file=join(root,path), original=readFileSync(file);
     const source=original.toString('utf8');
-    const {replacement,skipReason}=inspectSvg(source,path);
+    const {replacement,skipReason}=inspectSvg(source,path,false,{mode:fixMode,darkColor});
     const stat=lstatSync(file);
     if(!replacement || !Buffer.from(source).equals(original) || stat.nlink>1)
       skipped.push({path,reason:skipReason ?? 'invalid encoding or hard link'});
@@ -127,13 +132,14 @@ export function fix(dir:string,options:FixOptions={}) {
     for(const change of changes)
       writeFileSync(join(backup,change.path),change.original,{flag:'wx',mode:change.mode});
     const files=changes.map(({path,original})=>({path,sha256:digest(original)}));
-    writeFileSync(join(backup,manifestName),JSON.stringify({version:1,root,files},null,2)+'\n',{flag:'wx'});
+    const manifest=fixMode==='media-query'?{version:1,root,mode:fixMode,darkColor,files}:{version:1,root,files};
+    writeFileSync(join(backup,manifestName),JSON.stringify(manifest,null,2)+'\n',{flag:'wx'});
     for(const change of changes) replace(join(root,change.path),change);
   }
-  return {apply:!!options.apply,backup,paths:changes.map(c=>c.path),skipped};
+  return {apply:!!options.apply,backup,mode:fixMode,...(darkColor?{darkColor}:{}),paths:changes.map(c=>c.path),skipped};
 }
 
-function readManifest(root:string,backup:string):Entry[] {
+function readManifest(root:string,backup:string):{files:Entry[];mode:FixMode;darkColor?:string} {
   ensureDirectory(backup);
   const tag=join(backup,marker), manifest=join(backup,manifestName);
   regularFile(tag);
@@ -142,6 +148,9 @@ function readManifest(root:string,backup:string):Entry[] {
   const data=JSON.parse(readFileSync(manifest,'utf8'));
   if(data?.version!==1 || data.root!==root || !Array.isArray(data.files) || !data.files.length)
     throw new Error('Invalid backup manifest or wrong source directory');
+  const mode:FixMode=data.mode ?? 'currentColor';
+  if(mode!=='currentColor' && mode!=='media-query') throw new Error('Invalid backup manifest mode');
+  const darkColor=mode==='media-query'?normalizeDarkColor(data.darkColor):undefined;
   const seen=new Set<string>();
   for(const entry of data.files) {
     if(typeof entry?.sha256!=='string' || !/^[a-f0-9]{64}$/.test(entry.sha256))
@@ -151,22 +160,23 @@ function readManifest(root:string,backup:string):Entry[] {
     if(seen.has(key) || contains(backup,join(root,entry.path))) throw new Error('Invalid backup path: '+entry.path);
     seen.add(key);
   }
-  return data.files;
+  return {files:data.files,mode,darkColor};
 }
 
 export function rollback(dir:string,options:Pick<FixOptions,'backupDir'>={}) {
   const {root,backup}=locations(dir,options.backupDir);
   const changes:Change[]=[];
+  const {files:entries,mode:fixMode,darkColor}=readManifest(root,backup);
   // Verify the entire batch before writing. Derive the expected edit from the
   // original SVG so a manifest cannot authorize overwriting unrelated data.
-  for(const {path,sha256} of readManifest(root,backup)) {
+  for(const {path,sha256} of entries) {
     const saved=join(backup,path), file=join(root,path);
     ensureDirectory(dirname(saved));
     ensureDirectory(dirname(file));
     regularFile(saved);
     const {mode}=regularFile(file);
     const bytes=readFileSync(saved), source=bytes.toString('utf8');
-    const {replacement}=inspectSvg(source,path);
+    const {replacement}=inspectSvg(source,path,false,{mode:fixMode,darkColor});
     if(digest(bytes)!==sha256 || !Buffer.from(source).equals(bytes) || !replacement)
       throw new Error('Invalid backup SVG: '+path);
     const current=readFileSync(file);

@@ -35,20 +35,28 @@ After building, point the scan at your project. This Bash step appends to the cu
 ```yaml
 - name: Check theme contrast
   shell: bash
-  run: node dist/bin.js scan ./src --ci --markdown "$GITHUB_STEP_SUMMARY" --apca
+  run: node dist/bin.js scan ./src --ci --markdown "$GITHUB_STEP_SUMMARY" --sarif audit.sarif --apca
+- name: Upload SARIF
+  if: always()
+  uses: github/codeql-action/upload-sarif@v3
+  with:
+    sarif_file: audit.sarif
 ```
 
-- `--ci` exits with `1` for contrast errors. Warnings alone exit with `0`. Usage and I/O errors exit with `2`.
+- `--ci` exits with `1` for contrast errors. Warnings and allowlisted `info` findings exit with `0`. Usage and I/O errors exit with `2`.
+- `--sarif audit.sarif` writes SARIF 2.1.0 JSON with relative POSIX paths for GitHub Code Scanning. Existing files are refused unless you pass `--force`.
+- `--allow-color "#0057ff"` (repeatable) downgrades explicitly approved brand colors from errors to `info` (`allowed-color`) using normalized color comparison.
 - `--markdown audit.md` writes a local report with counts, affected themes, token pairs and SVG paths. Each SVG finding uses its lowest WCAG ratio for that theme. Add `--json` for machine-readable stdout.
 - `--apca` adds a signed [APCA Lc](https://github.com/Myndex/apca-w3) hint to HTML, Markdown and JSON (`apcaLc`). Positive values indicate dark on light, negative values indicate light on dark. Only unrounded WCAG 2.1 ratios determine pass/fail.
 
 ### Apply and undo
 
-`fix` previews eligible standalone icons by default. Applying replaces explicit monochrome paints with `currentColor` and preserves `fill="none"` and `stroke="none"`.
+`fix` previews eligible standalone icons by default. Use `--mode currentColor` (default) for inline SVGs, or **`--mode media-query`** (v0.3.0) for SVGs loaded via `<img src="icon.svg">` / GitHub READMEs where `currentColor` cannot inherit parent CSS color. Both preserve `fill="none"` and `stroke="none"`.
 
 ```sh
 node dist/bin.js fix demo/icons --apply --backup-dir .svg-theme-audit-backups
-node dist/bin.js rollback demo/icons --backup-dir .svg-theme-audit-backups
+node dist/bin.js fix demo/icons --mode media-query --dark-color "#f3f4f6" --apply --backup-dir .svg-theme-audit-mq
+node dist/bin.js rollback demo/icons --backup-dir .svg-theme-audit-mq
 ```
 
 Use the same source and backup paths for both commands. Omitting `--backup-dir` on both uses `<dir>/.svg-theme-audit-backups`. Choose a fresh directory per batch. Rollback keeps the backups, checks the entire batch before writing and refuses changed files, links or unsafe paths. It requires the `manifest.json` created by v0.2.0. Keep older backups for manual recovery.
@@ -79,16 +87,17 @@ node dist/bin.js fix demo/icons                 # 默认预演，不改文件
 - **CSS 变量对比度**支持 `var()` 链式解析、空格分隔的 `hsl()` / `hsla()` 和 `oklch()`。先将颜色限制在 sRGB 色域内并合成透明度，再按 WCAG 2.1 判断是否通过。
 - **SVG 隐形检测**覆盖独立 SVG 和 HTML、TSX、JSX、Vue 中的内联 SVG。打开 HTML 离线预览浅色与深色效果，或查看 Markdown 中的问题明细与统计。
 - **可选提示**使用 `--apca` 在 JSON、Markdown 和 HTML 中显示 APCA Lc。正值表示浅底深色，负值表示深底浅色。该值不影响通过条件。
-- **持续集成**可在 GitHub Actions 的 Bash 步骤中运行 `node dist/bin.js scan ./src --ci --markdown "$GITHUB_STEP_SUMMARY"`。先追加摘要，再返回退出码。无错误时为 `0`，对比度错误为 `1`，用法或读写错误为 `2`。
+- **持续集成**可在 GitHub Actions 的 Bash 步骤中运行 `node dist/bin.js scan ./src --ci --markdown "$GITHUB_STEP_SUMMARY" --sarif audit.sarif`（可配合 `upload-sarif` 显示代码扫描标注）。用可重复的 `--allow-color "#0057ff"` 放行已批准的品牌色（降为 `info`，不触发 CI 报错）。无错误时为 `0`，对比度错误为 `1`，用法或读写错误为 `2`。
 
 ### 修复与回滚
 
 ```sh
 node dist/bin.js fix demo/icons --apply --backup-dir .svg-theme-audit-backups
-node dist/bin.js rollback demo/icons --backup-dir .svg-theme-audit-backups
+node dist/bin.js fix demo/icons --mode media-query --dark-color "#f3f4f6" --apply --backup-dir .svg-theme-audit-mq
+node dist/bin.js rollback demo/icons --backup-dir .svg-theme-audit-mq
 ```
 
-`fix --apply` 仅将符合条件的独立单色 SVG 改为 `currentColor`。两条命令都省略 `--backup-dir` 时，默认使用源目录内的 `.svg-theme-audit-backups`。每批使用新的备份目录。回滚会保留备份，写入前会核对整批清单、路径和文件内容。若文件有后续编辑，回滚会停止。旧版备份缺少 `manifest.json`，需手动恢复。
+`fix --apply` 默认将符合条件的独立单色 SVG 改为 `currentColor`（适合内联 SVG）；若图标通过 `<img src="icon.svg">` 或 GitHub README 引入，请改用 `--mode media-query`（v0.3.0，注入作用域 `<style>@media (prefers-color-scheme: dark)</style>` 并保留 `none`）。两条命令都省略 `--backup-dir` 时，默认使用源目录内的 `.svg-theme-audit-backups`。每批使用新的备份目录。回滚会保留备份，写入前会核对整批清单、路径和文件内容。若文件有后续编辑，回滚会停止。旧版备份缺少 `manifest.json`，需手动恢复。
 
 ## Development / 测试
 

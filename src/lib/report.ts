@@ -162,3 +162,64 @@ export function reportMarkdown({summary:s,issues}:Audit) {
   lines.push('','Only unrounded WCAG 2.1 ratios determine contrast failures.','');
   return lines.join('\n');
 }
+
+const ruleDescriptions: Record<string, string> = {
+  'svg-contrast': 'SVG paint falls below WCAG 2.1 UI contrast (3:1).',
+  'low-contrast': 'CSS theme token pair falls below WCAG 2.1 contrast threshold.',
+  'collision': 'CSS theme token foreground and background resolve to identical colors (1:1).',
+  'unknown-svg': 'SVG could not be classified cleanly for automated theme checks.',
+  'unresolved-paint': 'SVG paint reference could not be resolved statically.',
+  'unresolved-token': 'CSS custom property could not be resolved statically.',
+  'missing-dark-override': 'CSS token lacks an explicit dark-theme override.',
+  'allowed-color': 'Color falls below contrast threshold but is explicitly allowlisted via --allow-color.',
+};
+
+function sarifUri(target: string): string | undefined {
+  if (target.startsWith('--') || target.includes(' / ')) return undefined;
+  const filePart = target.split(' ')[0].replace(/#\d+$/, '').replaceAll('\\', '/');
+  if (!filePart || filePart.startsWith('/') || /^[A-Za-z]:/.test(filePart) || filePart.split('/').includes('..'))
+    return undefined;
+  return filePart;
+}
+
+export function reportSarif({ issues }: Audit) {
+  const ruleIds = [...new Set(issues.map(i => i.code))].sort();
+  const rules = ruleIds.map(id => ({
+    id,
+    shortDescription: { text: ruleDescriptions[id] ?? id },
+  }));
+  const results = issues.map(issue => {
+    const level = issue.severity === 'error' ? 'error' : issue.severity === 'warning' ? 'warning' : 'note';
+    const ratioText = issue.ratio !== undefined ? ` (WCAG ${issue.ratio.toFixed(2)}:1)` : '';
+    const modeText = issue.mode ? ` [${issue.mode}]` : '';
+    const uri = sarifUri(issue.target);
+    return {
+      ruleId: issue.code,
+      level,
+      message: { text: `${issue.code}${modeText}: ${issue.target}${ratioText}` },
+      ...(uri ? {
+        locations: [{
+          physicalLocation: {
+            artifactLocation: { uri },
+            region: { startLine: 1 },
+          },
+        }],
+      } : {}),
+    };
+  });
+  return JSON.stringify({
+    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+    version: '2.1.0',
+    runs: [{
+      tool: {
+        driver: {
+          name: 'svg-theme-audit',
+          version: '0.3.0',
+          informationUri: 'https://github.com/Fcp888/svg-theme-audit',
+          rules,
+        },
+      },
+      results,
+    }],
+  }, null, 2) + '\n';
+}

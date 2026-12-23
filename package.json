@@ -1,6 +1,6 @@
 {
   "name": "svg-theme-audit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Find disappearing SVGs and low-contrast CSS theme tokens. Preview both themes offline and safely migrate simple icons.",
   "license": "MIT",
   "author": "Fcp888",

@@ -252,3 +252,66 @@ it.each(['icons',backup+'icons'])('rejects linked directories on either side (%s
   expect(()=>rollback(root)).toThrow(/Unsafe directory/);
   expect(read('a.svg')).toContain('currentColor');
 });
+
+it('converts dark monochrome SVGs with --mode media-query, stays idempotent, and rolls back cleanly',()=>{
+  vi.spyOn(console,'log').mockImplementation(()=>{});
+  const darkIcon='<svg viewBox="0 0 24 24" fill="none"><path stroke="#111" stroke-width="2"/><circle fill="#111" cx="12" cy="12" r="2"/></svg>';
+  const lightIcon='<svg><path fill="#ffffff"/></svg>';
+  const multiIcon='<svg><path fill="#111" stroke="#f00"/></svg>';
+  write('dark.svg',darkIcon);
+  write('light.svg',lightIcon);
+  write('multi.svg',multiIcon);
+  const mqBackup=path('mq-backup');
+  expect(run(['fix',root,'--mode','media-query','--dark-color','#E5E7EB','--apply','--backup-dir',mqBackup])).toBe(0);
+  const updated=read('dark.svg');
+  expect(updated).toContain('<style>@media (prefers-color-scheme: dark){.sta-fill{fill:#e5e7eb;}.sta-stroke{stroke:#e5e7eb;}}</style>');
+  expect(updated).toContain('fill="none"');
+  expect(updated).toContain('class="sta-stroke"');
+  expect(updated).toContain('class="sta-fill"');
+  expect(read('light.svg')).toBe(lightIcon);
+  expect(read('multi.svg')).toBe(multiIcon);
+  expect(fix(root,{mode:'media-query'}).paths).toEqual([]);
+  expect(()=>fix(root,{mode:'media-query',darkColor:'#ffffff80'})).toThrow(/dark-color/);
+  expect(run(['rollback',root,'--backup-dir',mqBackup])).toBe(0);
+  expect(read('dark.svg')).toBe(darkIcon);
+});
+
+it('emits valid SARIF 2.1.0 with relative POSIX URIs and overwrite guard',()=>{
+  vi.spyOn(console,'log').mockImplementation(()=>{});
+  mkdirSync(path('icons'));
+  write('icons/a.svg',svg);
+  write('view.tsx',`<svg><path fill="#111"/></svg>`);
+  write('theme.css',':root{--text:#eee;--bg:#fff}.dark{--bg:#111}');
+  const sarifPath=path('audit.sarif');
+  expect(()=>run(['scan',root,'--force'])).toThrow(/requires --sarif/);
+  expect(run(['scan',root,'--sarif',sarifPath,'--ci'])).toBe(1);
+  const sarif=JSON.parse(read('audit.sarif'));
+  expect(sarif.$schema).toBe('https://json.schemastore.org/sarif-2.1.0.json');
+  expect(sarif.version).toBe('2.1.0');
+  expect(sarif.runs[0].tool.driver.name).toBe('svg-theme-audit');
+  expect(sarif.runs[0].tool.driver.version).toBe('0.3.0');
+  const svgRes=sarif.runs[0].results.find((r:{message:{text:string}})=>r.message.text.includes('icons/a.svg'));
+  expect(svgRes.level).toBe('error');
+  expect(svgRes.locations[0].physicalLocation.artifactLocation.uri).toBe('icons/a.svg');
+  expect(svgRes.locations[0].physicalLocation.region.startLine).toBe(1);
+  const inlineRes=sarif.runs[0].results.find((r:{message:{text:string}})=>r.message.text.includes('view.tsx#1'));
+  expect(inlineRes.locations[0].physicalLocation.artifactLocation.uri).toBe('view.tsx');
+  const tokenRes=sarif.runs[0].results.find((r:{ruleId:string})=>r.ruleId==='low-contrast');
+  expect(tokenRes.locations).toBeUndefined();
+  expect(()=>run(['scan',root,'--sarif',sarifPath])).toThrow(/Refusing to overwrite/);
+  expect(run(['scan',root,'--sarif',sarifPath,'--force'])).toBe(0);
+});
+
+it('downgrades allowlisted normalized colors to info so CI passes',()=>{
+  const log=vi.spyOn(console,'log').mockImplementation(()=>{});
+  write('brand.svg','<svg><path fill="#111111"/></svg>');
+  write('theme.css',':root{--text:#111;--bg:#111}');
+  expect(()=>run(['scan',root,'--allow-color','not-a-color'])).toThrow(/allow-color/);
+  expect(run(['scan',root,'--ci'])).toBe(1);
+  log.mockClear();
+  expect(run(['scan',root,'--ci','--json','--allow-color','rgb(17, 17, 17)'])).toBe(0);
+  const out=JSON.parse(log.mock.calls[0][0]);
+  expect(out.summary.errors).toBe(0);
+  expect(out.summary.infos).toBeGreaterThanOrEqual(2);
+  expect(out.issues.some((i:{code:string;severity:string})=>i.code==='allowed-color' && i.severity==='info')).toBe(true);
+});

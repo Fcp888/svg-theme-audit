@@ -5,7 +5,7 @@ export type Mode = typeof modes[number];
 export type Tokens = Record<string,string>;
 export interface Themes { base: Tokens; light: Tokens; dark: Tokens }
 export interface Issue extends Partial<Contrast> {
-  severity: 'warning' | 'error';
+  severity: 'warning' | 'error' | 'info';
   code: string;
   target: string;
   mode?: Mode;
@@ -127,10 +127,21 @@ export interface Pair {
   light?: Contrast & {fg:Color;bg:Color};
   dark?: Contrast & {fg:Color;bg:Color};
 }
-export interface Options { lightBg?:string; darkBg?:string; apca?:boolean }
+export interface Options { lightBg?:string; darkBg?:string; apca?:boolean; allowColors?:string[] }
 export const defaults={light:'#ffffff', dark:'#0f172a'};
 
+export function normalizeAllowColors(colors?: string[]) {
+  const allowed = new Set<string>();
+  for (const raw of colors ?? []) {
+    const parsed = parseColor(raw);
+    if (!parsed) throw new Error(`Invalid --allow-color: ${raw}`);
+    allowed.add(String(parsed));
+  }
+  return allowed;
+}
+
 export function analyzeThemes(themes:Themes, options:Options={}) {
+  const allowed = normalizeAllowColors(options.allowColors);
   const issues: Issue[]=[];
   const keys=[...new Set([...Object.keys(themes.base),...Object.keys(themes.light),...Object.keys(themes.dark)])].sort();
   const foregrounds=keys.filter(k=>words(k).some(w=>fgWords.test(w)));
@@ -177,7 +188,8 @@ export function analyzeThemes(themes:Themes, options:Options={}) {
         const bg=background===primary || !surface ? canvas : composite(surface,canvas);
         const measurement=measureContrast(fg,bg,options.apca);
         pair[mode]={fg,bg,...measurement};
-        if(measurement.ratio<minimum) issues.push({severity:'error',code:measurement.ratio===1?'collision':'low-contrast',
+        if(measurement.ratio<minimum) issues.push({severity:allowed.has(String(fg))?'info':'error',
+          code:allowed.has(String(fg))?'allowed-color':measurement.ratio===1?'collision':'low-contrast',
           target:`${foreground} / ${background}`,mode,...measurement});
       }
       pairs.push(pair);

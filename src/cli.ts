@@ -1,17 +1,18 @@
 import { parseArgs } from 'node:util';
 import { existsSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fix, rollback, scan, reportHtml, reportMarkdown } from './index.js';
+import { fix, rollback, scan, reportHtml, reportMarkdown, reportSarif } from './index.js';
 import { markdownHeading } from './lib/report.js';
 
 const usage=`svg-theme-audit
 
   scan <dir> [--json] [--ci] [--apca] [--report audit.html] [--markdown PATH]
-             [--light-bg COLOR] [--dark-bg COLOR]
-  fix  <dir> [--dry-run | --apply] [--backup-dir DIR]
+             [--sarif PATH [--force]] [--allow-color HEX ...] [--light-bg COLOR] [--dark-bg COLOR]
+  fix  <dir> [--dry-run | --apply] [--mode currentColor|media-query] [--dark-color HEX] [--backup-dir DIR]
   rollback <dir> [--backup-dir DIR]
 
 Markdown appends to GITHUB_STEP_SUMMARY. APCA Lc is informational only.
+SARIF writes 2.1.0 JSON for code scanning and refuses overwrite unless --force is passed.
 Fix previews changes by default. Apply backs up originals under <dir>/.svg-theme-audit-backups.
 Exit codes   0 success   1 CI contrast errors   2 usage or I/O error`;
 
@@ -44,20 +45,36 @@ export function run(argv:string[]) {
     return 0;
   }
   if(command==='fix') {
-    const {values,positionals}=parseArgs({args,options:{help,apply:flag,'dry-run':flag,'backup-dir':value},allowPositionals:true});
+    const {values,positionals}=parseArgs({args,options:{help,apply:flag,'dry-run':flag,'backup-dir':value,mode:value,'dark-color':value},allowPositionals:true});
     if(values.help) {console.log(usage);return 0}
     const dir=directory(positionals);
     if(values.apply && values['dry-run']) throw new Error('Choose either --apply or --dry-run');
-    const result=fix(dir,{apply:values.apply,backupDir:values['backup-dir']});
+    const mode=values.mode ?? 'currentColor';
+    if(mode!=='currentColor' && mode!=='media-query') throw new Error('Invalid --mode: use currentColor or media-query');
+    const result=fix(dir,{apply:values.apply,backupDir:values['backup-dir'],mode,darkColor:values['dark-color']});
     for(const path of result.paths) console.log(result.apply?'Updated':'Would update',path);
-    console.log(`${result.apply?'Applied':'Dry run'} · ${result.paths.length} eligible · ${result.skipped.length} skipped`);
+    console.log(`${result.apply?'Applied':'Dry run'} (${result.mode}) · ${result.paths.length} eligible · ${result.skipped.length} skipped`);
     if(result.paths.length) console.log('Backup location',result.backup);
     return 0;
   }
-  const {values,positionals}=parseArgs({args,options:{help,json:flag,report:value,markdown:value,apca:flag,ci:flag,'light-bg':value,'dark-bg':value},allowPositionals:true});
+  const {values,positionals}=parseArgs({args,options:{
+    help,json:flag,report:value,markdown:value,sarif:value,force:flag,
+    apca:flag,ci:flag,'light-bg':value,'dark-bg':value,
+    'allow-color':{type:'string',multiple:true},
+  },allowPositionals:true});
   if(values.help) {console.log(usage);return 0}
-  const audit=scan(directory(positionals),{lightBg:values['light-bg'],darkBg:values['dark-bg'],apca:values.apca});
+  if(values.force && values.sarif===undefined) throw new Error('--force requires --sarif');
+  const audit=scan(directory(positionals),{
+    lightBg:values['light-bg'],darkBg:values['dark-bg'],apca:values.apca,allowColors:values['allow-color'],
+  });
   if(values.markdown!==undefined) writeMarkdown(values.markdown,reportMarkdown(audit));
+  if(values.sarif!==undefined) {
+    const path=values.sarif;
+    const stat=lstatSync(path,{throwIfNoEntry:false});
+    if(stat && (!values.force || !stat.isFile() || stat.nlink!==1))
+      throw new Error('Refusing to overwrite existing SARIF path: '+path);
+    writeFileSync(path,reportSarif(audit),{flag:stat?'w':'wx'});
+  }
   if(values.report!==undefined) {
     const path=values.report;
     if(!/\.html?$/i.test(path)) throw new Error('Use an .html or .htm report path');
@@ -73,9 +90,11 @@ export function run(argv:string[]) {
     for(const issue of audit.issues)
       console.log([issue.severity,issue.code,issue.mode,issue.target,issue.ratio?.toFixed(2)].filter(Boolean).join('  '));
     const s=audit.summary;
-    console.log(`${s.svgs} SVGs · ${s.pairs} token pairs · ${s.errors} errors · ${s.warnings} warnings · ${s.fixable} fixable`);
+    const infoPart=s.infos?` · ${s.infos} info`:'';
+    console.log(`${s.svgs} SVGs · ${s.pairs} token pairs · ${s.errors} errors · ${s.warnings} warnings${infoPart} · ${s.fixable} fixable`);
     if(values.report) console.log('Report saved to',values.report);
     if(values.markdown) console.log('Markdown saved to',values.markdown);
+    if(values.sarif) console.log('SARIF saved to',values.sarif);
   }
   return values.ci && audit.summary.errors?1:0;
 }
