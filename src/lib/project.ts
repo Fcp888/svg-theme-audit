@@ -120,6 +120,8 @@ function validatePath(path:string) {
 export function fix(dir:string,options:FixOptions={}) {
   const {root,backup}=locations(dir,options.backupDir);
   const fixMode=assertFixMode(options.mode);
+  if(fixMode!=='media-query' && options.darkColor!==undefined)
+    throw new Error('--dark-color is only supported with --mode media-query');
   const darkColor=fixMode==='media-query'?normalizeDarkColor(options.darkColor):undefined;
   const changes:Change[]=[], skipped:{path:string;reason:string}[]=[];
   for(const path of files(root,backup)) {
@@ -147,7 +149,16 @@ export function fix(dir:string,options:FixOptions={}) {
     const files=changes.map(({path,original})=>({path,sha256:digest(original)}));
     const manifest=fixMode==='media-query'?{version:1,root,mode:fixMode,darkColor,files}:{version:1,root,files};
     writeFileSync(join(backup,manifestName),JSON.stringify(manifest,null,2)+'\n',{flag:'wx'});
-    for(const change of changes) replace(join(root,change.path),change);
+    const qArg=(v:string)=>/[\s"'`]/.test(v)?`"${v.replaceAll('"','\\"')}"`:v;
+    const backupFlag=options.backupDir!==undefined?` --backup-dir ${qArg(options.backupDir)}`:'';
+    const undoCmd=`svg-theme-audit rollback ${qArg(dir)}${backupFlag}`;
+    for(const change of changes) {
+      try { replace(join(root,change.path),change); }
+      catch(error) {
+        const msg=error instanceof Error?error.message:String(error);
+        throw new Error(`${msg}\nBackup is intact. Restore with: ${undoCmd}`,{cause:error});
+      }
+    }
   }
   return {apply:!!options.apply,backup,mode:fixMode,...(darkColor?{darkColor}:{}),paths:changes.map(c=>c.path),skipped};
 }

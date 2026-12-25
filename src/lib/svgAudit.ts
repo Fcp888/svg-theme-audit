@@ -84,6 +84,8 @@ interface Edit {start:number;end:number}
 interface TagClassEdit {insertAt:number;classes:string[];needsSpace:boolean}
 export function inspectSvg(source:string, path='icon.svg', inline=false, options:InspectOptions={}) {
   const mode = assertFixMode(options.mode);
+  if (mode !== 'media-query' && options.darkColor !== undefined)
+    throw new Error('--dark-color is only supported with --mode media-query');
   const darkColor = mode === 'media-query' ? normalizeDarkColor(options.darkColor) : defaultDarkColor;
   const markup=inline?normalize(source):source;
   const paints=new Set<string>(), edits:Edit[]=[], classEdits:TagClassEdit[]=[];
@@ -211,7 +213,7 @@ export function svgAuditor(themes:Themes, analysis:ReturnType<typeof analyzeThem
   function audit(source:string,path:string,inline:boolean,issues:Issue[]):SvgResult {
     const {classification,paints,markup,skipReason}=inspectSvg(source,path,inline);
     const result:SvgResult={classification,paints,markup,skipReason,path,inline,light:[],dark:[]};
-    if(classification==='unknown') issues.push({target:path,severity:'warning',code:'unknown-svg'});
+    if(classification==='unknown') issues.push({target:path,file:path,severity:'warning',code:'unknown-svg'});
     for(const mode of modes) {
       const {background,current,resolve}=contexts[mode];
       let worst:Contrast|undefined;
@@ -223,12 +225,12 @@ export function svgAuditor(themes:Themes, analysis:ReturnType<typeof analyzeThem
           result[mode].push({paint,color,...measurement});
           if(allowed.has(String(color))) {
             if(measurement.ratio<thresholds.ui)
-              issues.push({target:path,mode,...measurement,code:'allowed-color',severity:'info'});
+              issues.push({target:path,file:path,mode,...measurement,code:'allowed-color',severity:'info'});
           } else if(!worst || measurement.ratio<worst.ratio) worst=measurement;
         }
-        else issues.push({target:path+' '+paint,mode,severity:'warning',code:'unresolved-paint'});
+        else issues.push({target:path+' '+paint,file:path,mode,severity:'warning',code:'unresolved-paint'});
       }
-      if(worst && worst.ratio<thresholds.ui) issues.push({target:path,mode,...worst,code:'svg-contrast',
+      if(worst && worst.ratio<thresholds.ui) issues.push({target:path,file:path,mode,...worst,code:'svg-contrast',
         severity:classification==='multi-color'||classification==='unknown'||/prefers-color-scheme/i.test(markup)?'warning':'error'});
     }
     return result;

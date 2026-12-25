@@ -8,6 +8,7 @@ export interface Issue extends Partial<Contrast> {
   severity: 'warning' | 'error' | 'info';
   code: string;
   target: string;
+  file?: string;
   mode?: Mode;
 }
 

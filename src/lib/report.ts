@@ -187,9 +187,10 @@ const ruleDescriptions: Record<string, string> = {
   'allowed-color': 'Color falls below contrast threshold but is explicitly allowlisted via --allow-color.',
 };
 
-function sarifUri(target: string): string | undefined {
-  if (target.startsWith('--') || target.includes(' / ')) return undefined;
-  const filePart = target.split(' ')[0].replace(/#\d+$/, '').replaceAll('\\', '/');
+function sarifUri(target: string, file?: string): string | undefined {
+  if (file === undefined && (target.startsWith('--') || target.includes(' / '))) return undefined;
+  const raw = file ?? target.split(' ')[0];
+  const filePart = raw.replace(/#\d+$/, '').replaceAll('\\', '/');
   if (!filePart || filePart.startsWith('/') || /^[A-Za-z]:/.test(filePart) || filePart.split('/').includes('..'))
     return undefined;
   return filePart;
@@ -205,7 +206,7 @@ export function reportSarif({ issues }: Audit) {
     const level = issue.severity === 'error' ? 'error' : issue.severity === 'warning' ? 'warning' : 'note';
     const ratioText = issue.ratio !== undefined ? ` (WCAG ${issue.ratio.toFixed(2)}:1)` : '';
     const modeText = issue.mode ? ` [${issue.mode}]` : '';
-    const uri = sarifUri(issue.target);
+    const uri = sarifUri(issue.target, issue.file);
     return {
       ruleId: issue.code,
       level,

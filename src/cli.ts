@@ -170,7 +170,7 @@ export function run(argv: string[]) {
       console.log(`... and ${result.skipped.length - shownSkipped.length} more skipped`);
     console.log(`${result.apply ? 'Applied' : 'Dry run'} (${result.mode}) · ${result.paths.length} eligible · ${result.skipped.length} skipped`);
     if (result.paths.length) {
-      console.log('Backup location', result.backup);
+      console.log(result.apply ? 'Backup location' : 'Planned backup location', result.backup);
       const qDir = quoteArg(dir);
       const modeArgs = [
         ...(result.mode === 'media-query' ? ['--mode media-query'] : []),

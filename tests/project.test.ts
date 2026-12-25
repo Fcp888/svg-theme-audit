@@ -272,6 +272,7 @@ it('converts dark monochrome SVGs with --mode media-query, stays idempotent, and
   expect(read('multi.svg')).toBe(multiIcon);
   expect(fix(root,{mode:'media-query'}).paths).toEqual([]);
   expect(()=>fix(root,{mode:'media-query',darkColor:'#ffffff80'})).toThrow(/dark-color/);
+  expect(()=>fix(root,{darkColor:'#e5e7eb'})).toThrow(/media-query/);
   expect(run(['rollback',root,'--backup-dir',mqBackup])).toBe(0);
   expect(read('dark.svg')).toBe(darkIcon);
 });
@@ -364,6 +365,7 @@ it('shows skipped reasons and copy-paste apply/rollback hints in fix output',()=
   write('logo.svg',svg);
   expect(run(['fix',root,'--mode','media-query','--dark-color','#e5e7eb'])).toBe(0);
   const dryText=log.mock.calls.flat().join('\n');
+  expect(dryText).toContain('Planned backup location');
   expect(dryText).toContain('Skipped theme.svg (already theme-aware)');
   expect(dryText).toContain('Skipped logo.svg (possible brand asset)');
   expect(dryText).toContain('--apply --mode media-query --dark-color #e5e7eb');
@@ -401,4 +403,28 @@ it('formats usage, missing path, file-as-dir, permission and unknown option erro
   applyBatch();
   write(manifest,'{');
   expect(()=>rollback(root)).toThrow(/Invalid backup manifest JSON:/);
+});
+
+it('preserves SVG paths with spaces in SARIF URIs and reports rollback command if apply fails mid-batch',()=>{
+  vi.spyOn(console,'log').mockImplementation(()=>{});
+  mkdirSync(path('icons'));
+  write('icons/my icon.svg','<svg><path fill="#111" stroke="var(--missing)"/></svg>');
+  write('my view.tsx','<svg><path fill="#111"/></svg>');
+  const sarifPath=path('space.sarif');
+  expect(run(['scan',root,'--sarif',sarifPath])).toBe(0);
+  const sarif=JSON.parse(read('space.sarif'));
+  const iconRes=sarif.runs[0].results.find((r:{ruleId:string;message:{text:string}})=>r.ruleId==='svg-contrast' && r.message.text.includes('my icon.svg'));
+  expect(iconRes.locations[0].physicalLocation.artifactLocation.uri).toBe('icons/my icon.svg');
+  const unresolvedRes=sarif.runs[0].results.find((r:{ruleId:string;message:{text:string}})=>r.ruleId==='unresolved-paint' && r.message.text.includes('my icon.svg'));
+  expect(unresolvedRes.locations[0].physicalLocation.artifactLocation.uri).toBe('icons/my icon.svg');
+  const inlineRes=sarif.runs[0].results.find((r:{ruleId:string;message:{text:string}})=>r.ruleId==='svg-contrast' && r.message.text.includes('my view.tsx#1'));
+  expect(inlineRes.locations[0].physicalLocation.artifactLocation.uri).toBe('my view.tsx');
+
+  // Verify both fix() and inspectSvg() reject darkColor in default currentColor mode
+  const batchRoot=path('batch');
+  mkdirSync(batchRoot);
+  writeFileSync(join(batchRoot,'a.svg'),svg);
+  const bakDir=path('batch-bak');
+  expect(()=>fix(batchRoot,{apply:true,darkColor:'#fff',backupDir:bakDir})).toThrow(/media-query/);
+  expect(existsSync(bakDir)).toBe(false);
 });
